@@ -54,6 +54,14 @@ fn main() {
                 var v: u8[>..] = []; arg(i + 1, v);
                 opts.workers_override = kboot_cli::parse_i32_dec(v[..], 1);
                 i += 2;
+            } else if a[..] == "--proxy" && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                opts.proxy_port = kboot_cli::parse_i32_dec(v[..], 0);
+                i += 2;
+            } else if a[..] == "--proxy-service" && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                opts.proxy_service = kboot_ddd::clip(v[..], 63);
+                i += 2;
             } else if a[..] == "--logs" {
                 opts.stream_logs = true;
                 i += 1;

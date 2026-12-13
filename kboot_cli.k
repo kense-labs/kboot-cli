@@ -24,6 +24,8 @@ fn render_help(out: u8[>..]&) {
             --port <N>                         Base HTTP port (default: 8000)
             --host <addr>                      Bind host (default: 127.0.0.1)
             --workers <N>                      Worker process replicas under kpm (default: 1)
+            --proxy <port>                     Built-in Round-Robin dev load balancer port
+            --proxy-service <name>             Target service for --proxy (default: first service)
             --config <file>                    Multi-service topology file (default: kboot.dev.kcl)
             --logs                             Stream live multiplexed worker logs in foreground
             --no-watch                         Disable file watcher / hot reload
@@ -301,6 +303,8 @@ struct DevOptions {
     host_override: u8[..63] = "",
     port_override: i32 = 0,
     workers_override: i32 = 0,
+    proxy_port: i32 = 0,
+    proxy_service: u8[..63] = "",
     watch: bool = true,
     once: bool = false,
     stream_logs: bool = false,
@@ -1052,7 +1056,18 @@ fn install_kpm_tool(prefix_in: const u8[:]) -> i32 {
 
 struct LogCursor {
     name: u8[..63] = "",
+    fd: u64 = 0,
     offset: i64 = 0,
+}
+
+fn close_log_cursors(cursors: LogCursor[>..<]&) {
+    for i in cursors.len {
+        if cursors[i].fd != 0 {
+            os_reader::close(cursors[i].fd);
+            cursors[i].fd = 0;
+        }
+    }
+    cursors.clear();
 }
 
 fn compute_file_fp(path: const u8[:]) -> u64 {
@@ -1071,7 +1086,8 @@ fn log_file_matches_filter(worker_name: const u8[:], filter: const u8[:]) -> boo
     return starts_with(worker_name, pref[..]);
 }
 
-// Stream newly appended bytes from `<kpm_root>/logs/*.log` with `[worker] ` prefixes (zero subprocess overhead).
+// Stream newly appended bytes from `<kpm_root>/logs/*.log` using persistent `os_reader` handles
+// (O(delta) reads with zero full-file re-reads and automatic rotation recovery).
 fn poll_log_stream(logs_dir: const u8[:], filter: const u8[:], cursors: LogCursor[>..<]&, seed_only: bool) {
     if !is_dir(logs_dir) { return; }
     var entries: u8[>..] = [];
@@ -1096,19 +1112,43 @@ fn poll_log_stream(logs_dir: const u8[:], filter: const u8[:], cursors: LogCurso
             if cursors[i].name[..] == wname { idx = i; break; }
         }
         if idx < 0 {
-            let init_off = if seed_only { sz } else { 0 };
-            cursors.push(LogCursor { name: kboot_ddd::clip(wname, 63), offset: init_off });
-            if seed_only || sz == 0 { continue; }
+            let fd = os_reader::open(full[..]);
+            if fd == 0 { continue; }
+            cursors.push(LogCursor { name: kboot_ddd::clip(wname, 63), fd: fd, offset: 0 });
             idx = cursors.len - 1;
+            if seed_only {
+                var sink: u8[>..] = [];
+                while cursors[idx].offset < sz {
+                    let rem = sz - cursors[idx].offset;
+                    let want = if rem > 65536 { 65536 } else { rem };
+                    sink.clear();
+                    let n = os_reader::read(fd, sink, want);
+                    if n <= 0 { break; }
+                    cursors[idx].offset += n;
+                }
+                continue;
+            }
         }
-        if sz < cursors[idx].offset { cursors[idx].offset = 0; } // log rotated
-        if sz <= cursors[idx].offset { continue; }
+        if sz < cursors[idx].offset {
+            // Log file rotated or truncated: reopen cleanly from byte 0
+            if cursors[idx].fd != 0 { os_reader::close(cursors[idx].fd); }
+            cursors[idx].fd = os_reader::open(full[..]);
+            cursors[idx].offset = 0;
+        }
+        if cursors[idx].fd == 0 || sz <= cursors[idx].offset { continue; }
 
-        var raw: u8[>..] = [];
-        if !read_file(full[..], raw) { continue; }
-        if raw.len <= cursors[idx].offset { continue; }
-        let chunk = raw[cursors[idx].offset..];
-        cursors[idx].offset = raw.len;
+        // Read strictly `<= (sz - offset)` bytes so libc FILE* never latches `feof()`.
+        var chunk: u8[>..] = [];
+        var reads: i32 = 0;
+        while reads < 8 && cursors[idx].offset < sz {
+            let rem = sz - cursors[idx].offset;
+            let want = if rem > 65536 { 65536 } else { rem };
+            let n = os_reader::read(cursors[idx].fd, chunk, want);
+            if n <= 0 { break; }
+            cursors[idx].offset += n;
+            reads += 1;
+        }
+        if chunk.len == 0 { continue; }
 
         var out: u8[>..] = [];
         var cpos: i64 = 0;
@@ -1121,8 +1161,133 @@ fn poll_log_stream(logs_dir: const u8[:], filter: const u8[:], cursors: LogCurso
                 format(out, "[", wname, "] ", line, "\n");
             }
         }
-        if out.len > 0 { write_stdout(out[..]); }
+        if out.len > 0 {
+            write_stdout(out[..]);
+            flush_stdout();
+        }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Built-In Dev Reverse-Proxy / Round-Robin Load Balancer (`--proxy <port>`)
+// ---------------------------------------------------------------------------
+
+fn ascii_lower_eq(a: const u8[:], b: const u8[:]) -> bool {
+    if a.len != b.len { return false; }
+    for i in a.len {
+        var ca = a[i];
+        var cb = b[i];
+        if ca >= 'A' && ca <= 'Z' { ca += 32; }
+        if cb >= 'A' && cb <= 'Z' { cb += 32; }
+        if ca != cb { return false; }
+    }
+    return true;
+}
+
+// Parse HTTP/1.1 Content-Length and rewrite Connection header to `close` for clean proxying.
+fn prepare_proxy_request(raw: const u8[:], header_end: i64, out: u8[>..]&) {
+    out.clear();
+    let head = raw[..header_end - 4]; // exclude final \r\n\r\n
+    var pos: i64 = 0;
+    var first_line = true;
+    while pos < head.len {
+        let crlf = find(head[pos..], "\r\n");
+        let end = if crlf < 0 { head.len } else { pos + crlf };
+        let line = head[pos..end];
+        pos = if crlf < 0 { head.len } else { end + 2 };
+        if first_line {
+            out.append(line);
+            out.append("\r\n");
+            first_line = false;
+            continue;
+        }
+        let col = find(line, ":");
+        if col > 0 && ascii_lower_eq(trim(line[..col]), "connection") {
+            continue;
+        }
+        out.append(line);
+        out.append("\r\n");
+    }
+    out.append("Connection: close\r\n\r\n");
+    if raw.len > header_end {
+        out.append(raw[header_end..]);
+    }
+}
+
+fn extract_content_length(head: const u8[:]) -> i64 {
+    var pos: i64 = 0;
+    while pos < head.len {
+        let crlf = find(head[pos..], "\r\n");
+        let end = if crlf < 0 { head.len } else { pos + crlf };
+        let line = head[pos..end];
+        pos = if crlf < 0 { head.len } else { end + 2 };
+        let col = find(line, ":");
+        if col > 0 && ascii_lower_eq(trim(line[..col]), "content-length") {
+            let v = parse_i32_dec(line[col + 1..], 0);
+            return if v > 0 { v } else { 0 };
+        }
+    }
+    return 0;
+}
+
+// Forward one client HTTP/1.1 connection to a live worker via Round-Robin with failover.
+fn proxy_serve_client(client_sock: i64, svc: const DevServiceSpec&, rr_cursor: i64&) {
+    defer net::close(client_sock);
+    let _ = net::set_timeout(client_sock, 1500, 1500);
+
+    var raw: u8[>..] = [];
+    var hdr_end: i64 = -1;
+    while raw.len < 65536 {
+        let n = net::read(client_sock, raw, 8192);
+        if n <= 0 { break; }
+        let sep = find(raw[..], "\r\n\r\n");
+        if sep >= 0 { hdr_end = sep + 4; break; }
+    }
+    if hdr_end < 0 { return; }
+
+    let clen = extract_content_length(raw[..hdr_end - 4]);
+    let want_total = hdr_end + clen;
+    while raw.len < want_total && raw.len < 1048576 {
+        let n = net::read(client_sock, raw, 16384);
+        if n <= 0 { break; }
+    }
+
+    var fwd: u8[>..] = [];
+    prepare_proxy_request(raw[..], hdr_end, fwd);
+
+    let host = if svc.host.len == 0 || svc.host[..] == "0.0.0.0" { "127.0.0.1" } else { svc.host[..] };
+    let np = if svc.numprocs > 0 { svc.numprocs } else { 1 };
+    let start_idx = rr_cursor % np;
+    rr_cursor += 1;
+
+    for attempt in np {
+        let port = svc.port + (((start_idx + attempt) % np) as! i32);
+        let up = net::connect_tcp(host, port, 500);
+        if up <= 0 { continue; }
+        defer net::close(up);
+        let _ = net::set_timeout(up, 5000, 5000);
+        if !net::write_all(up, fwd[..]) { continue; }
+        var chunk: u8[>..] = [];
+        loop {
+            chunk.clear();
+            let n = net::read(up, chunk, 16384);
+            if n <= 0 { break; }
+            if !net::write_all(client_sock, chunk[..]) { break; }
+        }
+        return;
+    }
+
+    let _ = net::write_all(client_sock,
+        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: 29\r\nConnection: close\r\n\r\n{\"error\":\"upstream_starting\"}");
+}
+
+fn find_proxy_service_idx(specs: const DevServiceSpec[>..<]&, target_name: const u8[:]) -> i64 {
+    if specs.len == 0 { return -1; }
+    if target_name.len == 0 { return 0; }
+    for i in specs.len {
+        if specs[i].name[..] == target_name { return i; }
+    }
+    return 0;
 }
 
 fn apply_kpm_topology(k_bin: const u8[:], kpm_bin: const u8[:], abs_proj: const u8[:],
@@ -1247,9 +1412,26 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
 
     install_cancel_handlers();
     var log_cursors: LogCursor[>..<] = [];
+    defer close_log_cursors(log_cursors);
     if opts.stream_logs {
         poll_log_stream(logs_dir[..], "all", log_cursors, false);
     }
+
+    var proxy_listener: i64 = -1;
+    var proxy_rr: i64 = 0;
+    if opts.proxy_port > 0 {
+        proxy_listener = net::listen_tcp("127.0.0.1", opts.proxy_port);
+        if proxy_listener > 0 {
+            let pidx = find_proxy_service_idx(specs, opts.proxy_service[..]);
+            var pm: u8[>..] = [];
+            format(pm, "[kboot dev] Dev load-balancer proxy listening on http://127.0.0.1:", opts.proxy_port,
+                   " -> `", specs[pidx].name[..], "` (", specs[pidx].numprocs, " worker(s), Round-Robin failover)\n");
+            write_stdout(pm[..]);
+        } else {
+            write_stderr("[kboot dev] WARN: failed to bind --proxy port\n");
+        }
+    }
+    defer { if proxy_listener > 0 { net::close(proxy_listener); } };
 
     var last_entry_fps: u64[>..] = [];
     var last_shared, last_cnt = compute_scoped_fingerprints(abs_proj[..], specs, last_entry_fps);
@@ -1261,8 +1443,27 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
         write_stdout("[kboot dev] Running under kpm supervision (watch disabled; Ctrl-C to stop)...\n");
     }
 
+    var last_poll_ms = kboot_ddd::now_ms();
     while !is_cancelled() {
-        sleep_ms(200);
+        if proxy_listener > 0 {
+            var cli = net::accept(proxy_listener, 40);
+            var served: i32 = 0;
+            while cli > 0 && served < 32 && !is_cancelled() {
+                let pidx = find_proxy_service_idx(specs, opts.proxy_service[..]);
+                if pidx >= 0 {
+                    proxy_serve_client(cli, specs[pidx], proxy_rr);
+                } else {
+                    net::close(cli);
+                }
+                served += 1;
+                cli = net::accept(proxy_listener, 0);
+            }
+            let now_p = kboot_ddd::now_ms();
+            if now_p - last_poll_ms < 200 { continue; }
+            last_poll_ms = now_p;
+        } else {
+            sleep_ms(200);
+        }
         if is_cancelled() { break; }
 
         if opts.stream_logs {
@@ -1291,7 +1492,7 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
                     specs.clear();
                     for i in new_specs.len { specs.push(new_specs[i]); }
                     need_k = new_need_k;
-                    log_cursors.clear();
+                    close_log_cursors(log_cursors);
                     last_shared, last_cnt = compute_scoped_fingerprints(abs_proj[..], specs, last_entry_fps);
                 } else {
                     write_stderr("[kboot dev] Topology reload failed.\n");
@@ -1411,6 +1612,7 @@ fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u
         var logs_dir: u8[>..] = [];
         format(logs_dir, kpm_root[..], "/logs");
         var cursors: LogCursor[>..<] = [];
+        defer close_log_cursors(cursors);
         poll_log_stream(logs_dir[..], target, cursors, true);
         install_cancel_handlers();
         while !is_cancelled() {

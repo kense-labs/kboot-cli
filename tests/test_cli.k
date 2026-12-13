@@ -69,5 +69,14 @@ fn main() {
     assert(kboot_cli::log_file_matches_filter("ledger-0", "all"));
     assert(!kboot_cli::log_file_matches_filter("gateway-0", "ledger"));
 
+    // Proxy HTTP header rewriting & Content-Length extraction
+    let raw_http = "POST /v1/orders HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\nContent-Length: 13\r\n\r\n{\"amount\":10}";
+    let sep = find(raw_http, "\r\n\r\n");
+    assert(sep > 0 && kboot_cli::extract_content_length(raw_http[..sep]) == 13);
+    var fwd: u8[>..] = [];
+    kboot_cli::prepare_proxy_request(raw_http, sep + 4, fwd);
+    assert(find(fwd[..], "Connection: close\r\n\r\n{\"amount\":10}") >= 0);
+    assert(find(fwd[..], "keep-alive") < 0);
+
     print("kboot_cli tests passed");
 }
