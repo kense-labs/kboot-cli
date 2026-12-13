@@ -20,7 +20,9 @@ fn render_help(out: u8[>..]&) {
         Commands:
           new <app_name>                     Scaffold a new KBoot DDD project
           make:aggregate <context> <Name>    Generate a DDD Aggregate Root + Domain Events
-          make:controller <Name>             Generate an HTTP Controller with @Get/@Post routes
+          make:model <Name> <table>          Generate an ORM @Table model in kboot_models
+          make:controller <Name>             Generate a declarative HTTP Controller in kboot_routes
+          make:listener <event> <Name>       Generate a DDD @EventListener in kboot_listeners
           make:migration <version> <name>    Generate a versioned SQL migration module
           make:job <queue> <Name>            Generate a durable @Job worker module
           make:workflow <Name>               Generate a durable checkpointed @WorkflowDef module
@@ -77,6 +79,32 @@ fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..
         "    var input = Create", name, "Input { .. };\n",
         "    if !kboot_http::bind_and_validate(req, resp, input) { return; }\n",
         "    kboot_http::resp_json_struct(resp, 201, input);\n",
+        "}\n");
+}
+
+fn gen_model_code(name: const u8[:], table: const u8[:], out: u8[>..]&) {
+    format(out,
+        "// Declarative ORM Model: ", name, " (auto-migrated via namespace kboot_models)\n",
+        "import kboot.prelude;\n\n",
+        "@Table(\"", table, "\")\n",
+        "struct kboot_models::", name, " {\n",
+        "    @PrimaryKey @Column(\"id\", \"TEXT\", false)\n",
+        "    id: u8[..63] = \"\",\n\n",
+        "    @Column(\"name\", \"TEXT\", false)\n",
+        "    name: u8[..127] = \"\",\n\n",
+        "    @Column(\"created_at_ms\", \"INTEGER\", false)\n",
+        "    created_at_ms: i64 = 0,\n",
+        "}\n");
+}
+
+fn gen_listener_code(event_name: const u8[:], name: const u8[:], out: u8[>..]&) {
+    format(out,
+        "// Declarative DDD Event Listener: ", name, " (auto-discovered via namespace kboot_listeners)\n",
+        "import kboot.prelude;\n",
+        "import kboot_ddd;\n\n",
+        "@EventListener(\"", event_name, "\")\n",
+        "fn kboot_listeners::", name, "<Ctx>(ctx: Ctx&, rec: const kboot_ddd::DomainEventRecord&, payload_json: const u8[:]) {\n",
+        "    let _ = ctx; let _ = rec; let _ = payload_json;\n",
         "}\n");
 }
 

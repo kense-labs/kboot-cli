@@ -20,7 +20,7 @@ fn main() {
         return;
     }
     if cmd[..] == "version" || cmd[..] == "--version" {
-        write_stdout("kboot 0.4.0 (Laravel-inspired DDD Framework for K)\n");
+        write_stdout("kboot 0.5.0 (Laravel-inspired DDD Framework for K)\n");
         return;
     }
     if cmd[..] == "doctor" {
@@ -40,6 +40,20 @@ fn main() {
         var ctx: u8[>..] = []; arg(2, ctx);
         var name: u8[>..] = []; arg(3, name);
         kboot_cli::gen_aggregate_code(ctx[..], name[..], out);
+        write_stdout(out[..]);
+        return;
+    }
+    if cmd[..] == "make:model" && argc >= 4 {
+        var name: u8[>..] = []; arg(2, name);
+        var tbl: u8[>..] = []; arg(3, tbl);
+        kboot_cli::gen_model_code(name[..], tbl[..], out);
+        write_stdout(out[..]);
+        return;
+    }
+    if cmd[..] == "make:listener" && argc >= 4 {
+        var ev: u8[>..] = []; arg(2, ev);
+        var name: u8[>..] = []; arg(3, name);
+        kboot_cli::gen_listener_code(ev[..], name[..], out);
         write_stdout(out[..]);
         return;
     }

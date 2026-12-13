@@ -1,6 +1,6 @@
 package {
     name = "kboot_cli"
-    version = "0.4.0"
+    version = "0.5.0"
     license = "MIT"
     description = "Artisan-style CLI for KBoot: project scaffolding, DDD aggregate/controller/migration code generators, route table inspection, and database migration execution."
     edition = "2026"
