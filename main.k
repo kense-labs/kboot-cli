@@ -1,4 +1,4 @@
-// Standalone KBoot Artisan CLI Executable (`k build packages/kboot-cli/main.k -o build/kboot`).
+// Standalone KBoot Developer CLI Executable (`k build packages/kboot-cli/main.k -o build/kboot`).
 import std;
 import os;
 import kboot_ddd;
@@ -21,7 +21,7 @@ fn main() {
         return;
     }
     if cmd[..] == "version" || cmd[..] == "--version" {
-        write_stdout("kboot 0.6.0 (Laravel-inspired DDD Framework for K + kpm Dev Server)\n");
+        write_stdout("kboot 1.0.0 (Pure-K Enterprise DDD Framework + kpm Dev Supervisor)\n");
         return;
     }
     if cmd[..] == "dev" {

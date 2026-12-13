@@ -1,4 +1,4 @@
-// KBoot CLI — Artisan-style developer tooling for KBoot DDD applications.
+// KBoot CLI — Developer tooling, DDD generators, and kpm dev server for KBoot applications.
 // Provides code generators for Bounded Contexts, Aggregates, Controllers, and Migrations,
 // plus CLI command dispatch (`new`, `make:aggregate`, `make:controller`, `make:migration`, `doctor`).
 
@@ -13,7 +13,7 @@ import kboot_orm;
 
 fn render_help(out: u8[>..]&) {
     out.append("""
-        KBoot CLI (Laravel-inspired DDD Framework for K)
+        KBoot CLI (100% Pure-K Enterprise DDD Framework)
 
         Usage:
           kboot <command> [arguments]
