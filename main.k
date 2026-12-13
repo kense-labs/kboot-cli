@@ -66,17 +66,38 @@ fn main() {
         }
         exit(kboot_cli::run_dev_server(opts));
     }
-    if cmd[..] == "dev:ps" || cmd[..] == "dev:stop" || cmd[..] == "dev:logs" || cmd[..] == "dev:restart" {
+    if cmd[..] == "dev:install-kpm" {
+        var prefix: u8[>..] = [];
+        var i: i64 = 2;
+        while i < argc {
+            var a: u8[>..] = []; arg(i, a);
+            if a[..] == "--prefix" && i + 1 < argc {
+                prefix.clear(); arg(i + 1, prefix);
+                i += 2;
+            } else { i += 1; }
+        }
+        exit(kboot_cli::install_kpm_tool(prefix[..]));
+    }
+    if cmd[..] == "dev:ps" || cmd[..] == "dev:status" || cmd[..] == "dev:stop" || cmd[..] == "dev:logs" || cmd[..] == "dev:restart" {
         let act = cmd[4..];
         var target: u8[>..] = [];
         var dir: u8[>..] = [];
         dir.append(".");
+        var tail_lines: i32 = 50;
+        var as_json = false;
         var i: i64 = 2;
         while i < argc {
             var a: u8[>..] = []; arg(i, a);
             if a[..] == "--dir" && i + 1 < argc {
                 dir.clear(); arg(i + 1, dir);
                 i += 2;
+            } else if a[..] == "--tail" && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                tail_lines = kboot_cli::parse_i32_dec(v[..], 50);
+                i += 2;
+            } else if a[..] == "--json" {
+                as_json = true;
+                i += 1;
             } else if target.len == 0 {
                 target.append(a[..]);
                 i += 1;
@@ -84,7 +105,7 @@ fn main() {
                 i += 1;
             }
         }
-        exit(kboot_cli::run_dev_manage(act, dir[..], target[..]));
+        exit(kboot_cli::run_dev_manage(act, dir[..], target[..], tail_lines, as_json));
     }
     if cmd[..] == "doctor" {
         let ok = kboot_cli::run_doctor(out);

@@ -53,11 +53,16 @@ fn main() {
     assert(specs[1].name[..] == "gateway" && specs[1].depends[..] == "ledger" && specs[1].numprocs == 2);
     assert(specs[2].name[..] == "web" && specs[2].cmd[..] == "npm run dev" && specs[2].cwd[..] == "frontend");
 
-    // Source watcher fingerprint determinism
+    // Source watcher fingerprint determinism & per-service scoped fingerprinting
     let h1, c1 = kboot_cli::compute_watch_fingerprint(".");
     let h2, c2 = kboot_cli::compute_watch_fingerprint(".");
     assert(h1 == h2 && c1 == c2 && c1 >= 2);
+    var efps: u64[>..] = [];
+    let sh1, sc1 = kboot_cli::compute_scoped_fingerprints(".", specs, efps);
+    assert(efps.len == 3 && sc1 >= 2 && sh1 != 0);
     assert(find(help, "dev [options]") >= 0);
+    assert(find(help, "dev:status") >= 0);
+    assert(find(help, "dev:install-kpm") >= 0);
 
     print("kboot_cli tests passed");
 }

@@ -6,6 +6,7 @@ namespace kboot_cli;
 
 import std;
 import os;
+import net;
 import kboot_ddd;
 import kboot_config;
 import kboot_orm;
@@ -27,9 +28,11 @@ fn render_help(out: u8[>..]&) {
             --no-watch                         Disable file watcher / hot reload
             --once                             Start cluster in background via kpm and exit
           dev:ps                             Show running kpm dev cluster workers
-          dev:logs [target]                  Show recent kpm worker logs (default: first service / all)
+          dev:status [--json]                Show kpm supervisor daemon metrics & health
+          dev:logs [target] [--tail N]       Show recent kpm worker logs (default: 50 lines)
           dev:restart [target]               Rebuild & gracefully restart dev service(s) via kpm
           dev:stop                           Gracefully shut down the kpm dev cluster
+          dev:install-kpm [--prefix DIR]     Build/install kpm supervisor (local sibling or release)
           new <app_name>                     Scaffold a new KBoot DDD project (with kboot.dev.kcl)
           make:aggregate <context> <Name>    Generate a DDD Aggregate Root + Domain Events
           make:model <Name> <table>          Generate an ORM @Table model in kboot_models
@@ -793,12 +796,266 @@ fn register_service_in_kpm(kpm_bin: const u8[:], kpm_root: const u8[:], abs_proj
     return true;
 }
 
-// Launch the built-in kpm-supervised development server with optional hot-reload file watching.
+fn service_abs_dir(abs_proj: const u8[:], svc: const DevServiceSpec&, out: u8[>..]&) {
+    out.clear();
+    if svc.cwd.len > 0 {
+        if svc.cwd[0] == '/' { out.append(svc.cwd[..]); }
+        else { format(out, abs_proj, "/", svc.cwd[..]); }
+    } else {
+        out.append(abs_proj);
+    }
+}
+
+fn service_entry_abs(abs_proj: const u8[:], svc: const DevServiceSpec&, out: u8[>..]&) {
+    out.clear();
+    if svc.entry.len == 0 { return; }
+    var sdir: u8[>..] = [];
+    service_abs_dir(abs_proj, svc, sdir);
+    if svc.entry[0] == '/' { out.append(svc.entry[..]); }
+    else { format(out, sdir[..], "/", svc.entry[..]); }
+}
+
+fn is_any_service_entry(full_path: const u8[:], abs_proj: const u8[:], specs: const DevServiceSpec[>..<]&) -> bool {
+    var cand: u8[>..] = [];
+    for i in specs.len {
+        if specs[i].entry.len == 0 { continue; }
+        service_entry_abs(abs_proj, specs[i], cand);
+        if cand[..] == full_path { return true; }
+    }
+    return false;
+}
+
+// Compute (shared_hash, shared_count) excluding individual service entry files, plus
+// per-service entry fingerprints so editing one service's entry file only reloads THAT service.
+fn compute_scoped_fingerprints(abs_proj: const u8[:], specs: const DevServiceSpec[>..<]&,
+                               entry_fps_out: u64[>..]&) -> u64, i64 {
+    entry_fps_out.clear();
+    for i in specs.len {
+        var eh: u64 = 0xcbf29ce484222325;
+        if specs[i].entry.len > 0 {
+            var ep: u8[>..] = [];
+            service_entry_abs(abs_proj, specs[i], ep);
+            fnv1a_mix(eh, ep[..]);
+            fnv1a_mix_i64(eh, stat_size(ep[..], true));
+            fnv1a_mix_i64(eh, stat_mtime(ep[..], true));
+        }
+        entry_fps_out.push(eh);
+    }
+
+    var h: u64 = 0xcbf29ce484222325;
+    var count: i64 = 0;
+    var queue: u8[>..] = [];
+    queue.append(abs_proj);
+    queue.push('\n');
+    var qpos: i64 = 0;
+    var entries: u8[>..] = [];
+    var full: u8[>..] = [];
+    var visited_dirs: i64 = 0;
+
+    while qpos < queue.len && visited_dirs < 512 {
+        let qnl = find(queue[qpos..], "\n");
+        let qend = if qnl < 0 { queue.len } else { qpos + qnl };
+        let dir = queue[qpos..qend];
+        qpos = if qnl < 0 { queue.len } else { qend + 1 };
+        if dir.len == 0 { continue; }
+        visited_dirs += 1;
+
+        entries.clear();
+        if !list_dir(dir, entries) { continue; }
+        var pos: i64 = 0;
+        while pos < entries.len {
+            let nl = find(entries[pos..], "\n");
+            let end = if nl < 0 { entries.len } else { pos + nl };
+            let name = entries[pos..end];
+            pos = if nl < 0 { entries.len } else { end + 1 };
+            if name.len == 0 { continue; }
+            full.clear();
+            format(full, dir, "/", name);
+            if is_dir(full[..]) {
+                if !is_ignored_dir(name) {
+                    queue.append(full[..]);
+                    queue.push('\n');
+                }
+            } else if is_watched_file(name) {
+                count += 1;
+                if !is_any_service_entry(full[..], abs_proj, specs) {
+                    fnv1a_mix(h, full[..]);
+                    fnv1a_mix_i64(h, stat_size(full[..], true));
+                    fnv1a_mix_i64(h, stat_mtime(full[..], true));
+                }
+            }
+        }
+    }
+    return h, count;
+}
+
+// Compile selected K services in parallel using concurrent `proc_spawn_ex` children.
+// `want_mask[i]` indicates whether `specs[i]` should be compiled; `ok_out[i]` records per-service result.
+fn build_services_parallel(k_bin: const u8[:], abs_proj: const u8[:], bin_dir: const u8[:],
+                           specs: const DevServiceSpec[>..<]&, want_mask: const bool[>..]&,
+                           atomic_swap: bool, ok_out: bool[>..]&) -> bool {
+    ok_out.clear();
+    var pids: i64[>..] = [];
+    for i in specs.len {
+        ok_out.push(true);
+        pids.push(-1);
+    }
+
+    // Spawn all requested compilations concurrently
+    for i in specs.len {
+        if !want_mask[i] || specs[i].entry.len == 0 { continue; }
+        var sdir: u8[>..] = [];
+        service_abs_dir(abs_proj, specs[i], sdir);
+        var target: u8[>..] = [];
+        format(target, bin_dir, "/", specs[i].name[..], if atomic_swap { ".next" } else { "" });
+
+        var argv: u8[>..] = [];
+        argv_push(argv, k_bin);
+        argv_push(argv, "build");
+        argv_push(argv, specs[i].entry[..]);
+        argv_push(argv, "-o");
+        argv_push(argv, target[..]);
+        argv_finish(argv);
+
+        let pid = proc_spawn_ex(argv[..], sdir[..], "", true, "", false, false);
+        pids[i] = pid;
+        if pid < 0 { ok_out[i] = false; }
+    }
+
+    // Wait for all compilations and perform atomic binary swaps
+    var all_ok = true;
+    for i in specs.len {
+        if pids[i] < 0 {
+            if want_mask[i] && specs[i].entry.len > 0 { all_ok = false; }
+            continue;
+        }
+        let rc = proc_wait(pids[i]);
+        proc_close(pids[i]);
+        var bin_path: u8[>..] = [];
+        format(bin_path, bin_dir, "/", specs[i].name[..]);
+        var next_path: u8[>..] = [];
+        format(next_path, bin_path[..], ".next");
+        if rc != 0 {
+            if atomic_swap && file_exists(next_path[..]) { let _ = delete_file(next_path[..]); }
+            ok_out[i] = false;
+            all_ok = false;
+        } else if atomic_swap {
+            if !rename_file(next_path[..], bin_path[..]) {
+                ok_out[i] = false;
+                all_ok = false;
+            }
+        }
+    }
+    return all_ok;
+}
+
+fn tcp_port_ready(host: const u8[:], port: i32) -> bool {
+    let h = if host.len == 0 || host == "0.0.0.0" { "127.0.0.1" } else { host };
+    let sock = net::connect_tcp(h, port, 120);
+    if sock <= 0 { return false; }
+    net::close(sock);
+    return true;
+}
+
+fn wait_cluster_ready(specs: const DevServiceSpec[>..<]&, timeout_ms: i64, ready_out: bool[>..]&) {
+    ready_out.clear();
+    for _ in specs.len { ready_out.push(false); }
+    let deadline = kboot_ddd::now_ms() + timeout_ms;
+    while kboot_ddd::now_ms() < deadline {
+        var pending = 0;
+        for i in specs.len {
+            if ready_out[i] { continue; }
+            let s = specs[i];
+            if s.port <= 0 { ready_out[i] = true; continue; }
+            let np = if s.numprocs > 0 { s.numprocs } else { 1 };
+            var all_ports = true;
+            for k in np {
+                if !tcp_port_ready(s.host[..], s.port + k) {
+                    all_ports = false;
+                    break;
+                }
+            }
+            if all_ports { ready_out[i] = true; } else { pending += 1; }
+        }
+        if pending == 0 { return; }
+        sleep_ms(40);
+    }
+}
+
+fn print_ready_banner(specs: const DevServiceSpec[>..<]&, ready_flags: const bool[>..]&, elapsed_ms: i64) {
+    var out: u8[>..] = [];
+    format(out, "[kboot dev] Ready in ", elapsed_ms, " ms (kpm supervisor):\n");
+    for i in specs.len {
+        let s = specs[i];
+        let np = if s.numprocs > 0 { s.numprocs } else { 1 };
+        let h = if s.host.len > 0 { s.host[..] } else { "127.0.0.1" };
+        format(out, "  -> ", s.name[..], " (", np, if np == 1 { " worker" } else { " workers" }, ")  http://", h, ":", s.port);
+        if np > 1 { format(out, "..", s.port + np - 1); }
+        format(out, if ready_flags[i] { "  [READY]\n" } else { "  [STARTING]\n" });
+    }
+    write_stdout(out[..]);
+}
+
+// Install or build `kpm` into `prefix` (defaults to `$HOME/.local`).
+// Prefers a sibling `../kpm/install.sh` source checkout when available, otherwise uses the official installer.
+fn install_kpm_tool(prefix_in: const u8[:]) -> i32 {
+    var prefix: u8[>..] = [];
+    if prefix_in.len > 0 {
+        prefix.append(prefix_in);
+    } else {
+        var home: u8[>..] = [];
+        if !env("HOME", home) || home.len == 0 {
+            write_stderr("[kboot] ERROR: HOME is unset; pass --prefix <DIR>.\n");
+            return 1;
+        }
+        format(prefix, home[..], "/.local");
+    }
+
+    var local_inst: u8[>..] = [];
+    var rdir: u8[>..] = [];
+    if resource_dir(rdir) {
+        let cand = str(rdir[..], "../../kpm/install.sh");
+        if file_exists(cand) { local_inst.append(cand); }
+    }
+    if local_inst.len == 0 && file_exists("../kpm/install.sh") { local_inst.append("../kpm/install.sh"); }
+
+    var k_bin: u8[>..] = [];
+    let has_k = find_k_bin(k_bin);
+
+    if local_inst.len > 0 {
+        var msg: u8[>..] = [];
+        format(msg, "[kboot] Installing kpm from local checkout ", local_inst[..], " -> ", prefix[..], "\n");
+        write_stdout(msg[..]);
+        if has_k { let _ = setenv("KPM_K", k_bin[..]); }
+        var argv: u8[>..] = [];
+        argv_push(argv, "/bin/sh");
+        argv_push(argv, local_inst[..]);
+        argv_push(argv, "--prefix");
+        argv_push(argv, prefix[..]);
+        argv_finish(argv);
+        return run_cmd_inherit(argv[..], "");
+    }
+
+    var cmd: u8[>..] = [];
+    format(cmd, "tmp=$(mktemp -d) && trap 'rm -rf \"$tmp\"' EXIT && ",
+           "curl -fsSL --proto '=https' https://raw.githubusercontent.com/kense-labs/kpm/main/install.sh -o \"$tmp/install.sh\" && ",
+           "sh \"$tmp/install.sh\" --prefix ", prefix[..]);
+    var argv: u8[>..] = [];
+    argv_push(argv, "/bin/sh");
+    argv_push(argv, "-c");
+    argv_push(argv, cmd[..]);
+    argv_finish(argv);
+    return run_cmd_inherit(argv[..], "");
+}
+
+// Launch the built-in kpm-supervised development server with parallel builds, readiness probing,
+// and per-service selective hot-reload file watching.
 fn run_dev_server(opts: const DevOptions&) -> i32 {
+    let t_start = kboot_ddd::now_ms();
     var k_bin: u8[>..] = [];
     var kpm_bin: u8[>..] = [];
     if !find_kpm_bin(kpm_bin) {
-        write_stderr("[kboot dev] ERROR: `kpm` supervisor not found. Install https://github.com/kense-labs/kpm or set KPM_BIN.\n");
+        write_stderr("[kboot dev] ERROR: `kpm` supervisor not found. Run `kboot dev:install-kpm` or set KPM_BIN.\n");
         return 1;
     }
 
@@ -839,7 +1096,7 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
         return 1;
     }
 
-    // Lock & build all K-based services
+    // Lock project deps once before parallel builds
     if need_k && file_exists(str(abs_proj[..], "/k.kcl")) {
         var lock_argv: u8[>..] = [];
         argv_push(lock_argv, k_bin[..]);
@@ -850,27 +1107,21 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
     }
 
     var banner: u8[>..] = [];
-    format(banner, "[kboot dev] Building ", specs.len, " service(s) for kpm supervision...\n");
+    format(banner, "[kboot dev] Building ", specs.len, " service(s) in parallel for kpm supervision...\n");
     write_stdout(banner[..]);
 
+    var want_all: bool[>..] = [];
+    for i in specs.len { want_all.push(specs[i].entry.len > 0); }
+    var build_ok: bool[>..] = [];
+    if !build_services_parallel(k_bin[..], abs_proj[..], bin_dir[..], specs, want_all, false, build_ok) {
+        write_stderr("[kboot dev] ERROR: initial build failed.\n");
+        return 1;
+    }
+
     for i in specs.len {
-        let s = specs[i];
-        if s.entry.len > 0 {
-            var sdir: u8[>..] = [];
-            if s.cwd.len > 0 { format(sdir, abs_proj[..], "/", s.cwd[..]); }
-            else { sdir.append(abs_proj[..]); }
-            var bin_path: u8[>..] = [];
-            format(bin_path, bin_dir[..], "/", s.name[..]);
-            if !build_dev_service(k_bin[..], sdir[..], s.entry[..], bin_path[..], false) {
-                var em: u8[>..] = [];
-                format(em, "[kboot dev] ERROR: initial build failed for service `", s.name[..], "`\n");
-                write_stderr(em[..]);
-                return 1;
-            }
-        }
-        if !register_service_in_kpm(kpm_bin[..], kpm_root[..], abs_proj[..], bin_dir[..], s) {
+        if !register_service_in_kpm(kpm_bin[..], kpm_root[..], abs_proj[..], bin_dir[..], specs[i]) {
             var em2: u8[>..] = [];
-            format(em2, "[kboot dev] ERROR: failed registering `", s.name[..], "` in kpm\n");
+            format(em2, "[kboot dev] ERROR: failed registering `", specs[i].name[..], "` in kpm\n");
             write_stderr(em2[..]);
             return 1;
         }
@@ -880,64 +1131,87 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
         write_stderr("[kboot dev] ERROR: `kpm check` failed on generated topology.\n");
         return 1;
     }
-    if kpm_simple_cmd(kpm_bin[..], kpm_root[..], "start", "all", false) != 0 {
+    if kpm_simple_cmd(kpm_bin[..], kpm_root[..], "start", "all", true) != 0 {
         write_stderr("[kboot dev] ERROR: `kpm start all` failed.\n");
         let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "shutdown", "", true);
         return 1;
     }
 
-    write_stdout("[kboot dev] kpm cluster running:\n");
+    var ready_flags: bool[>..] = [];
+    wait_cluster_ready(specs, 4000, ready_flags);
+    print_ready_banner(specs, ready_flags, kboot_ddd::now_ms() - t_start);
     let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "list", "", false);
 
     if opts.once {
-        write_stdout("[kboot dev] Background mode (--once). Manage with: kboot dev:ps | kboot dev:logs | kboot dev:restart | kboot dev:stop\n");
+        write_stdout("[kboot dev] Background mode (--once). Manage with: kboot dev:ps | dev:status | dev:logs | dev:restart | dev:stop\n");
         return 0;
     }
 
     install_cancel_handlers();
-    var last_hash, last_cnt = compute_watch_fingerprint(abs_proj[..]);
+    var last_entry_fps: u64[>..] = [];
+    var last_shared, last_cnt = compute_scoped_fingerprints(abs_proj[..], specs, last_entry_fps);
     if opts.watch {
         var wm: u8[>..] = [];
-        format(wm, "[kboot dev] Watching ", last_cnt, " source file(s) for hot reload (Ctrl-C to stop)...\n");
+        format(wm, "[kboot dev] Watching ", last_cnt, " source file(s) (per-service selective hot reload; Ctrl-C to stop)...\n");
         write_stdout(wm[..]);
     } else {
         write_stdout("[kboot dev] Running under kpm supervision (watch disabled; Ctrl-C to stop)...\n");
     }
 
     while !is_cancelled() {
-        sleep_ms(350);
+        sleep_ms(250);
         if is_cancelled() { break; }
         if !opts.watch || !need_k { continue; }
 
-        let cur_hash, cur_cnt = compute_watch_fingerprint(abs_proj[..]);
-        if cur_hash != last_hash || cur_cnt != last_cnt {
-            last_hash = cur_hash;
-            last_cnt = cur_cnt;
-            write_stdout("[kboot dev] Source change detected -> rebuilding...\n");
-            var all_ok = true;
-            for i in specs.len {
-                let s = specs[i];
-                if s.entry.len == 0 { continue; }
-                var sdir: u8[>..] = [];
-                if s.cwd.len > 0 { format(sdir, abs_proj[..], "/", s.cwd[..]); }
-                else { sdir.append(abs_proj[..]); }
-                var bin_path: u8[>..] = [];
-                format(bin_path, bin_dir[..], "/", s.name[..]);
-                if !build_dev_service(k_bin[..], sdir[..], s.entry[..], bin_path[..], true) {
-                    all_ok = false;
-                    var fail_m: u8[>..] = [];
-                    format(fail_m, "[kboot dev] Build failed for `", s.name[..], "` — keeping previous workers alive.\n");
-                    write_stderr(fail_m[..]);
-                } else {
-                    var ok_m: u8[>..] = [];
-                    format(ok_m, "[kboot dev] Reloading `", s.name[..], "` via kpm restart...\n");
-                    write_stdout(ok_m[..]);
-                    let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "restart", s.name[..], false);
-                }
+        var cur_entry_fps: u64[>..] = [];
+        var cur_shared, cur_cnt = compute_scoped_fingerprints(abs_proj[..], specs, cur_entry_fps);
+        var shared_changed = (cur_shared != last_shared) || (cur_cnt != last_cnt);
+        var any_entry_changed = false;
+        for i in specs.len {
+            if cur_entry_fps[i] != last_entry_fps[i] { any_entry_changed = true; break; }
+        }
+        if !shared_changed && !any_entry_changed { continue; }
+
+        // 120ms debounce to coalesce multi-file editor saves
+        sleep_ms(120);
+        if is_cancelled() { break; }
+        cur_shared, cur_cnt = compute_scoped_fingerprints(abs_proj[..], specs, cur_entry_fps);
+        shared_changed = (cur_shared != last_shared) || (cur_cnt != last_cnt);
+
+        var want: bool[>..] = [];
+        for i in specs.len {
+            let dirty = specs[i].entry.len > 0 && (shared_changed || cur_entry_fps[i] != last_entry_fps[i]);
+            want.push(dirty);
+        }
+
+        last_shared = cur_shared;
+        last_cnt = cur_cnt;
+        last_entry_fps.clear();
+        for i in cur_entry_fps.len { last_entry_fps.push(cur_entry_fps[i]); }
+
+        let rb_start = kboot_ddd::now_ms();
+        write_stdout("[kboot dev] Source change detected -> selective rebuild...\n");
+        var rb_ok: bool[>..] = [];
+        let _ = build_services_parallel(k_bin[..], abs_proj[..], bin_dir[..], specs, want, true, rb_ok);
+
+        var reloaded_any = false;
+        for i in specs.len {
+            if !want[i] { continue; }
+            if !rb_ok[i] {
+                var fail_m: u8[>..] = [];
+                format(fail_m, "[kboot dev] Build failed for `", specs[i].name[..], "` — keeping previous workers alive.\n");
+                write_stderr(fail_m[..]);
+            } else {
+                var ok_m: u8[>..] = [];
+                format(ok_m, "[kboot dev] Reloading `", specs[i].name[..], "` via kpm restart (",
+                       kboot_ddd::now_ms() - rb_start, " ms)...\n");
+                write_stdout(ok_m[..]);
+                let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "restart", specs[i].name[..], true);
+                reloaded_any = true;
             }
-            if all_ok {
-                let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "list", "", false);
-            }
+        }
+        if reloaded_any {
+            let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "list", "", false);
         }
     }
 
@@ -946,11 +1220,12 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
     return 0;
 }
 
-// Companion management commands: `dev:ps`, `dev:logs [target]`, `dev:restart [target]`, `dev:stop`.
-fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u8[:]) -> i32 {
+// Companion management commands: `dev:ps`, `dev:status`, `dev:logs [target]`, `dev:restart [target]`, `dev:stop`.
+fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u8[:],
+                  tail_lines: i32, as_json: bool) -> i32 {
     var kpm_bin: u8[>..] = [];
     if !find_kpm_bin(kpm_bin) {
-        write_stderr("[kboot dev] ERROR: `kpm` supervisor not found.\n");
+        write_stderr("[kboot dev] ERROR: `kpm` supervisor not found. Run `kboot dev:install-kpm`.\n");
         return 1;
     }
     var abs_proj: u8[>..] = [];
@@ -965,10 +1240,22 @@ fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u
     if action == "ps" {
         return kpm_simple_cmd(kpm_bin[..], kpm_root[..], "list", "", false);
     }
+    if action == "status" {
+        var argv: u8[>..] = [];
+        argv_push(argv, kpm_bin[..]);
+        argv_push(argv, "--root");
+        argv_push(argv, kpm_root[..]);
+        if as_json { argv_push(argv, "--json"); }
+        argv_push(argv, "status");
+        argv_finish(argv);
+        return run_cmd_inherit(argv[..], abs_proj[..]);
+    }
     if action == "stop" {
         return kpm_simple_cmd(kpm_bin[..], kpm_root[..], "shutdown", "", false);
     }
     if action == "logs" {
+        var t_str: u8[>..] = [];
+        format(t_str, if tail_lines > 0 { tail_lines } else { 50 });
         var argv: u8[>..] = [];
         argv_push(argv, kpm_bin[..]);
         argv_push(argv, "--root");
@@ -976,12 +1263,11 @@ fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u
         argv_push(argv, "logs");
         argv_push(argv, if target.len > 0 { target } else { "all" });
         argv_push(argv, "--tail");
-        argv_push(argv, "50");
+        argv_push(argv, t_str[..]);
         argv_finish(argv);
         return run_cmd_inherit(argv[..], abs_proj[..]);
     }
     if action == "restart" {
-        // Rebuild K services before restarting if compiler & specs exist
         var k_bin: u8[>..] = [];
         if find_k_bin(k_bin) {
             var opts = DevOptions { project_dir: kboot_ddd::clip(abs_proj[..], 255), .. };
@@ -989,18 +1275,14 @@ fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u
             if load_dev_specs(opts, abs_proj[..], specs) {
                 var bin_dir: u8[>..] = [];
                 format(bin_dir, abs_proj[..], "/.kboot/bin");
+                var want: bool[>..] = [];
                 for i in specs.len {
-                    let s = specs[i];
-                    if s.entry.len == 0 { continue; }
-                    if target.len > 0 && target != "all" && target != s.name[..] { continue; }
-                    var sdir: u8[>..] = [];
-                    if s.cwd.len > 0 { format(sdir, abs_proj[..], "/", s.cwd[..]); }
-                    else { sdir.append(abs_proj[..]); }
-                    var bin_path: u8[>..] = [];
-                    format(bin_path, bin_dir[..], "/", s.name[..]);
-                    if !build_dev_service(k_bin[..], sdir[..], s.entry[..], bin_path[..], true) {
-                        return 1;
-                    }
+                    let match_t = specs[i].entry.len > 0 && (target.len == 0 || target == "all" || target == specs[i].name[..]);
+                    want.push(match_t);
+                }
+                var ok_flags: bool[>..] = [];
+                if !build_services_parallel(k_bin[..], abs_proj[..], bin_dir[..], specs, want, true, ok_flags) {
+                    return 1;
                 }
             }
         }
