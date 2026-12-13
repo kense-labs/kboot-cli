@@ -1,6 +1,7 @@
 // Standalone KBoot Artisan CLI Executable (`k build packages/kboot-cli/main.k -o build/kboot`).
 import std;
 import os;
+import kboot_ddd;
 import kboot_cli from ".";
 
 fn main() {
@@ -20,8 +21,70 @@ fn main() {
         return;
     }
     if cmd[..] == "version" || cmd[..] == "--version" {
-        write_stdout("kboot 0.5.0 (Laravel-inspired DDD Framework for K)\n");
+        write_stdout("kboot 0.6.0 (Laravel-inspired DDD Framework for K + kpm Dev Server)\n");
         return;
+    }
+    if cmd[..] == "dev" {
+        var opts = kboot_cli::DevOptions { .. };
+        var i: i64 = 2;
+        while i < argc {
+            var a: u8[>..] = [];
+            arg(i, a);
+            if a[..] == "--entry" && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                opts.entry_override = kboot_ddd::clip(v[..], 255);
+                i += 2;
+            } else if a[..] == "--config" && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                opts.config_path = kboot_ddd::clip(v[..], 255);
+                i += 2;
+            } else if a[..] == "--dir" && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                opts.project_dir = kboot_ddd::clip(v[..], 255);
+                i += 2;
+            } else if a[..] == "--host" && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                opts.host_override = kboot_ddd::clip(v[..], 63);
+                i += 2;
+            } else if a[..] == "--port" && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                opts.port_override = kboot_cli::parse_i32_dec(v[..], 8000);
+                i += 2;
+            } else if (a[..] == "--workers" || a[..] == "--numprocs") && i + 1 < argc {
+                var v: u8[>..] = []; arg(i + 1, v);
+                opts.workers_override = kboot_cli::parse_i32_dec(v[..], 1);
+                i += 2;
+            } else if a[..] == "--no-watch" {
+                opts.watch = false;
+                i += 1;
+            } else if a[..] == "--once" {
+                opts.once = true;
+                i += 1;
+            } else {
+                i += 1;
+            }
+        }
+        exit(kboot_cli::run_dev_server(opts));
+    }
+    if cmd[..] == "dev:ps" || cmd[..] == "dev:stop" || cmd[..] == "dev:logs" || cmd[..] == "dev:restart" {
+        let act = cmd[4..];
+        var target: u8[>..] = [];
+        var dir: u8[>..] = [];
+        dir.append(".");
+        var i: i64 = 2;
+        while i < argc {
+            var a: u8[>..] = []; arg(i, a);
+            if a[..] == "--dir" && i + 1 < argc {
+                dir.clear(); arg(i + 1, dir);
+                i += 2;
+            } else if target.len == 0 {
+                target.append(a[..]);
+                i += 1;
+            } else {
+                i += 1;
+            }
+        }
+        exit(kboot_cli::run_dev_manage(act, dir[..], target[..]));
     }
     if cmd[..] == "doctor" {
         let ok = kboot_cli::run_doctor(out);

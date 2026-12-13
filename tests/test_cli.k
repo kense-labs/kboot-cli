@@ -22,5 +22,42 @@ fn main() {
     assert(kboot_cli::run_doctor(doc));
     assert(find(doc, "[  ok] kboot_orm") >= 0);
 
+    // Dev Server topology parser (`kboot.dev.kcl`)
+    let sample_kcl = """
+        // Multi-service dev topology
+        service "ledger" {
+            entry = "ledger_svc.k"
+            port = 19100
+            numprocs = 3
+            env = "DATABASE_PATH=.kboot/dev.db"
+            env = "LOG_LEVEL=debug"
+        }
+        service "gateway" {
+            entry = "gateway_svc.k"
+            port = 19200
+            numprocs = 2
+            depends = "ledger"
+        }
+        service "web" {
+            cmd = "npm run dev"
+            cwd = "frontend"
+            port = 5173
+        }
+        """;
+    var specs: kboot_cli::DevServiceSpec[>..<] = [];
+    assert(kboot_cli::parse_dev_config(sample_kcl, specs));
+    assert(specs.len == 3);
+    assert(specs[0].name[..] == "ledger" && specs[0].entry[..] == "ledger_svc.k" && specs[0].port == 19100 && specs[0].numprocs == 3);
+    assert(find(specs[0].env_lines[..], "DATABASE_PATH=.kboot/dev.db") >= 0);
+    assert(find(specs[0].env_lines[..], "LOG_LEVEL=debug") >= 0);
+    assert(specs[1].name[..] == "gateway" && specs[1].depends[..] == "ledger" && specs[1].numprocs == 2);
+    assert(specs[2].name[..] == "web" && specs[2].cmd[..] == "npm run dev" && specs[2].cwd[..] == "frontend");
+
+    // Source watcher fingerprint determinism
+    let h1, c1 = kboot_cli::compute_watch_fingerprint(".");
+    let h2, c2 = kboot_cli::compute_watch_fingerprint(".");
+    assert(h1 == h2 && c1 == c2 && c1 >= 2);
+    assert(find(help, "dev [options]") >= 0);
+
     print("kboot_cli tests passed");
 }
