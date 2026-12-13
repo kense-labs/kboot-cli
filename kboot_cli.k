@@ -159,6 +159,32 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
     gen_aggregate_code("core", "Workspace", agg_code);
     if !write_file(str(dir, "/domain/workspace.k"), agg_code[..]) { return false; }
 
+    var ctrl_code: u8[>..] = [];
+    gen_controller_code("workspaces_controller", "/v1/workspaces", ctrl_code);
+    if !write_file(str(dir, "/interfaces/workspaces_controller.k"), ctrl_code[..]) { return false; }
+
+    var main_code: u8[>..] = [];
+    format(main_code,
+        "// ", app_name, " — KBoot DDD Application Entry Point\n",
+        "import std;\n",
+        "import kboot;\n",
+        "import kboot_http;\n\n",
+        "fn handle_request(req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
+        "    if kboot_http::match_route(\"GET\", \"/health\", req) {\n",
+        "        let app = kboot::configure(\"", app_name, "\", \"0.1.0\");\n",
+        "        kboot::handle_health(app, resp);\n",
+        "        return;\n",
+        "    }\n",
+        "}\n\n",
+        "fn main() {\n",
+        "    var app = kboot::configure(\"", app_name, "\", \"0.1.0\");\n",
+        "    let rc = kboot::serve_forever(app, 10000) { is_tick, req, resp, now =>\n",
+        "        if !is_tick { handle_request(req, resp); }\n",
+        "    };\n",
+        "    exit(rc);\n",
+        "}\n");
+    if !write_file(str(dir, "/main.k"), main_code[..]) { return false; }
+
     format(out, "Scaffolded KBoot DDD project `", app_name, "` in ", dir, "\n");
     return true;
 }

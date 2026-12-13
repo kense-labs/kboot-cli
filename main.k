@@ -20,7 +20,7 @@ fn main() {
         return;
     }
     if cmd[..] == "version" || cmd[..] == "--version" {
-        write_stdout("kboot 0.2.0 (Laravel-inspired DDD Framework for K)\n");
+        write_stdout("kboot 0.3.0 (Laravel-inspired DDD Framework for K)\n");
         return;
     }
     if cmd[..] == "doctor" {
