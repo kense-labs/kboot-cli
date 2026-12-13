@@ -54,6 +54,9 @@ fn main() {
                 var v: u8[>..] = []; arg(i + 1, v);
                 opts.workers_override = kboot_cli::parse_i32_dec(v[..], 1);
                 i += 2;
+            } else if a[..] == "--logs" {
+                opts.stream_logs = true;
+                i += 1;
             } else if a[..] == "--no-watch" {
                 opts.watch = false;
                 i += 1;
@@ -85,6 +88,7 @@ fn main() {
         dir.append(".");
         var tail_lines: i32 = 50;
         var as_json = false;
+        var follow = false;
         var i: i64 = 2;
         while i < argc {
             var a: u8[>..] = []; arg(i, a);
@@ -98,6 +102,9 @@ fn main() {
             } else if a[..] == "--json" {
                 as_json = true;
                 i += 1;
+            } else if a[..] == "--follow" || a[..] == "-f" {
+                follow = true;
+                i += 1;
             } else if target.len == 0 {
                 target.append(a[..]);
                 i += 1;
@@ -105,7 +112,7 @@ fn main() {
                 i += 1;
             }
         }
-        exit(kboot_cli::run_dev_manage(act, dir[..], target[..], tail_lines, as_json));
+        exit(kboot_cli::run_dev_manage(act, dir[..], target[..], tail_lines, as_json, follow));
     }
     if cmd[..] == "doctor" {
         let ok = kboot_cli::run_doctor(out);

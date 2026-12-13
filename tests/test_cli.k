@@ -63,6 +63,11 @@ fn main() {
     assert(find(help, "dev [options]") >= 0);
     assert(find(help, "dev:status") >= 0);
     assert(find(help, "dev:install-kpm") >= 0);
+    assert(kboot_cli::compute_file_fp("k.kcl") != 0);
+    assert(kboot_cli::compute_file_fp("nonexistent_file_xyz.kcl") == 0);
+    assert(kboot_cli::log_file_matches_filter("ledger-0", "ledger"));
+    assert(kboot_cli::log_file_matches_filter("ledger-0", "all"));
+    assert(!kboot_cli::log_file_matches_filter("gateway-0", "ledger"));
 
     print("kboot_cli tests passed");
 }

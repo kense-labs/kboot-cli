@@ -25,11 +25,12 @@ fn render_help(out: u8[>..]&) {
             --host <addr>                      Bind host (default: 127.0.0.1)
             --workers <N>                      Worker process replicas under kpm (default: 1)
             --config <file>                    Multi-service topology file (default: kboot.dev.kcl)
+            --logs                             Stream live multiplexed worker logs in foreground
             --no-watch                         Disable file watcher / hot reload
             --once                             Start cluster in background via kpm and exit
           dev:ps                             Show running kpm dev cluster workers
           dev:status [--json]                Show kpm supervisor daemon metrics & health
-          dev:logs [target] [--tail N]       Show recent kpm worker logs (default: 50 lines)
+          dev:logs [target] [--tail N] [-f]  Show or follow (-f/--follow) live kpm worker logs
           dev:restart [target]               Rebuild & gracefully restart dev service(s) via kpm
           dev:stop                           Gracefully shut down the kpm dev cluster
           dev:install-kpm [--prefix DIR]     Build/install kpm supervisor (local sibling or release)
@@ -302,6 +303,7 @@ struct DevOptions {
     workers_override: i32 = 0,
     watch: bool = true,
     once: bool = false,
+    stream_logs: bool = false,
 }
 
 fn parse_i32_dec(s: const u8[:], fallback: i32) -> i32 {
@@ -1048,8 +1050,148 @@ fn install_kpm_tool(prefix_in: const u8[:]) -> i32 {
     return run_cmd_inherit(argv[..], "");
 }
 
+struct LogCursor {
+    name: u8[..63] = "",
+    offset: i64 = 0,
+}
+
+fn compute_file_fp(path: const u8[:]) -> u64 {
+    if path.len == 0 || !file_exists(path) { return 0; }
+    var h: u64 = 0xcbf29ce484222325;
+    fnv1a_mix_i64(h, stat_size(path, true));
+    fnv1a_mix_i64(h, stat_mtime(path, true));
+    return h;
+}
+
+fn log_file_matches_filter(worker_name: const u8[:], filter: const u8[:]) -> bool {
+    if filter.len == 0 || filter == "all" { return true; }
+    if worker_name == filter { return true; }
+    var pref: u8[>..] = [];
+    format(pref, filter, "-");
+    return starts_with(worker_name, pref[..]);
+}
+
+// Stream newly appended bytes from `<kpm_root>/logs/*.log` with `[worker] ` prefixes (zero subprocess overhead).
+fn poll_log_stream(logs_dir: const u8[:], filter: const u8[:], cursors: LogCursor[>..<]&, seed_only: bool) {
+    if !is_dir(logs_dir) { return; }
+    var entries: u8[>..] = [];
+    if !list_dir(logs_dir, entries) { return; }
+    var pos: i64 = 0;
+    while pos < entries.len {
+        let nl = find(entries[pos..], "\n");
+        let end = if nl < 0 { entries.len } else { pos + nl };
+        let fname = entries[pos..end];
+        pos = if nl < 0 { entries.len } else { end + 1 };
+        if !ends_with(fname, ".log") || fname.len <= 4 { continue; }
+        let wname = fname[..fname.len - 4];
+        if !log_file_matches_filter(wname, filter) { continue; }
+
+        var full: u8[>..] = [];
+        format(full, logs_dir, "/", fname);
+        let sz = stat_size(full[..], true);
+        if sz < 0 { continue; }
+
+        var idx: i64 = -1;
+        for i in cursors.len {
+            if cursors[i].name[..] == wname { idx = i; break; }
+        }
+        if idx < 0 {
+            let init_off = if seed_only { sz } else { 0 };
+            cursors.push(LogCursor { name: kboot_ddd::clip(wname, 63), offset: init_off });
+            if seed_only || sz == 0 { continue; }
+            idx = cursors.len - 1;
+        }
+        if sz < cursors[idx].offset { cursors[idx].offset = 0; } // log rotated
+        if sz <= cursors[idx].offset { continue; }
+
+        var raw: u8[>..] = [];
+        if !read_file(full[..], raw) { continue; }
+        if raw.len <= cursors[idx].offset { continue; }
+        let chunk = raw[cursors[idx].offset..];
+        cursors[idx].offset = raw.len;
+
+        var out: u8[>..] = [];
+        var cpos: i64 = 0;
+        while cpos < chunk.len {
+            let lnl = find(chunk[cpos..], "\n");
+            let lend = if lnl < 0 { chunk.len } else { cpos + lnl };
+            let line = chunk[cpos..lend];
+            cpos = if lnl < 0 { chunk.len } else { lend + 1 };
+            if line.len > 0 {
+                format(out, "[", wname, "] ", line, "\n");
+            }
+        }
+        if out.len > 0 { write_stdout(out[..]); }
+    }
+}
+
+fn apply_kpm_topology(k_bin: const u8[:], kpm_bin: const u8[:], abs_proj: const u8[:],
+                      bin_dir: const u8[:], kpm_root: const u8[:],
+                      specs: const DevServiceSpec[>..<]&, t_start: i64) -> bool {
+    var need_k = false;
+    for i in specs.len {
+        if specs[i].entry.len > 0 { need_k = true; break; }
+    }
+
+    // Lock project deps once before parallel builds
+    if need_k && file_exists(str(abs_proj, "/k.kcl")) {
+        var lock_argv: u8[>..] = [];
+        argv_push(lock_argv, k_bin);
+        argv_push(lock_argv, "lock");
+        argv_finish(lock_argv);
+        var lock_out: u8[>..] = [];
+        let _ = run_cmd_capture(lock_argv[..], abs_proj, lock_out);
+    }
+
+    var banner: u8[>..] = [];
+    format(banner, "[kboot dev] Building ", specs.len, " service(s) in parallel for kpm supervision...\n");
+    write_stdout(banner[..]);
+
+    var want_all: bool[>..] = [];
+    for i in specs.len { want_all.push(specs[i].entry.len > 0); }
+    var build_ok: bool[>..] = [];
+    if !build_services_parallel(k_bin, abs_proj, bin_dir, specs, want_all, true, build_ok) {
+        write_stderr("[kboot dev] ERROR: build failed.\n");
+        return false;
+    }
+
+    // Cleanly stop any previous kpm dev daemon in this project and reset topology
+    let _ = kpm_simple_cmd(kpm_bin, kpm_root, "shutdown", "", true);
+    var kpm_cfg: u8[>..] = [];
+    format(kpm_cfg, kpm_root, "/kpm.kcl");
+    if !write_file(kpm_cfg[..], "server { port = 0 }\n") {
+        write_stderr("[kboot dev] ERROR: failed writing .kboot/kpm/kpm.kcl\n");
+        return false;
+    }
+
+    for i in specs.len {
+        if !register_service_in_kpm(kpm_bin, kpm_root, abs_proj, bin_dir, specs[i]) {
+            var em2: u8[>..] = [];
+            format(em2, "[kboot dev] ERROR: failed registering `", specs[i].name[..], "` in kpm\n");
+            write_stderr(em2[..]);
+            return false;
+        }
+    }
+
+    if kpm_simple_cmd(kpm_bin, kpm_root, "check", "", true) != 0 {
+        write_stderr("[kboot dev] ERROR: `kpm check` failed on generated topology.\n");
+        return false;
+    }
+    if kpm_simple_cmd(kpm_bin, kpm_root, "start", "all", true) != 0 {
+        write_stderr("[kboot dev] ERROR: `kpm start all` failed.\n");
+        let _ = kpm_simple_cmd(kpm_bin, kpm_root, "shutdown", "", true);
+        return false;
+    }
+
+    var ready_flags: bool[>..] = [];
+    wait_cluster_ready(specs, 4000, ready_flags);
+    print_ready_banner(specs, ready_flags, kboot_ddd::now_ms() - t_start);
+    let _ = kpm_simple_cmd(kpm_bin, kpm_root, "list", "", false);
+    return true;
+}
+
 // Launch the built-in kpm-supervised development server with parallel builds, readiness probing,
-// and per-service selective hot-reload file watching.
+// live kboot.dev.kcl topology hot-reload, multiplexed log streaming, and per-service selective hot-reload.
 fn run_dev_server(opts: const DevOptions&) -> i32 {
     let t_start = kboot_ddd::now_ms();
     var k_bin: u8[>..] = [];
@@ -1083,86 +1225,84 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
     format(bin_dir, state_dir[..], "/bin");
     var kpm_root: u8[>..] = [];
     format(kpm_root, state_dir[..], "/kpm");
+    var logs_dir: u8[>..] = [];
+    format(logs_dir, kpm_root[..], "/logs");
     let _ = make_dir(state_dir[..]);
     let _ = make_dir(bin_dir[..]);
     let _ = make_dir(kpm_root[..]);
 
-    // Cleanly stop any previous kpm dev daemon in this project and reset topology
-    let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "shutdown", "", true);
-    var kpm_cfg: u8[>..] = [];
-    format(kpm_cfg, kpm_root[..], "/kpm.kcl");
-    if !write_file(kpm_cfg[..], "server { port = 0 }\n") {
-        write_stderr("[kboot dev] ERROR: failed writing .kboot/kpm/kpm.kcl\n");
+    if !apply_kpm_topology(k_bin[..], kpm_bin[..], abs_proj[..], bin_dir[..], kpm_root[..], specs, t_start) {
         return 1;
     }
-
-    // Lock project deps once before parallel builds
-    if need_k && file_exists(str(abs_proj[..], "/k.kcl")) {
-        var lock_argv: u8[>..] = [];
-        argv_push(lock_argv, k_bin[..]);
-        argv_push(lock_argv, "lock");
-        argv_finish(lock_argv);
-        var lock_out: u8[>..] = [];
-        let _ = run_cmd_capture(lock_argv[..], abs_proj[..], lock_out);
-    }
-
-    var banner: u8[>..] = [];
-    format(banner, "[kboot dev] Building ", specs.len, " service(s) in parallel for kpm supervision...\n");
-    write_stdout(banner[..]);
-
-    var want_all: bool[>..] = [];
-    for i in specs.len { want_all.push(specs[i].entry.len > 0); }
-    var build_ok: bool[>..] = [];
-    if !build_services_parallel(k_bin[..], abs_proj[..], bin_dir[..], specs, want_all, false, build_ok) {
-        write_stderr("[kboot dev] ERROR: initial build failed.\n");
-        return 1;
-    }
-
-    for i in specs.len {
-        if !register_service_in_kpm(kpm_bin[..], kpm_root[..], abs_proj[..], bin_dir[..], specs[i]) {
-            var em2: u8[>..] = [];
-            format(em2, "[kboot dev] ERROR: failed registering `", specs[i].name[..], "` in kpm\n");
-            write_stderr(em2[..]);
-            return 1;
-        }
-    }
-
-    if kpm_simple_cmd(kpm_bin[..], kpm_root[..], "check", "", true) != 0 {
-        write_stderr("[kboot dev] ERROR: `kpm check` failed on generated topology.\n");
-        return 1;
-    }
-    if kpm_simple_cmd(kpm_bin[..], kpm_root[..], "start", "all", true) != 0 {
-        write_stderr("[kboot dev] ERROR: `kpm start all` failed.\n");
-        let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "shutdown", "", true);
-        return 1;
-    }
-
-    var ready_flags: bool[>..] = [];
-    wait_cluster_ready(specs, 4000, ready_flags);
-    print_ready_banner(specs, ready_flags, kboot_ddd::now_ms() - t_start);
-    let _ = kpm_simple_cmd(kpm_bin[..], kpm_root[..], "list", "", false);
 
     if opts.once {
         write_stdout("[kboot dev] Background mode (--once). Manage with: kboot dev:ps | dev:status | dev:logs | dev:restart | dev:stop\n");
         return 0;
     }
 
+    var cfg_path: u8[>..] = [];
+    if opts.config_path.len > 0 { cfg_path.append(opts.config_path[..]); }
+    else { format(cfg_path, abs_proj[..], "/kboot.dev.kcl"); }
+    var last_cfg_fp = compute_file_fp(cfg_path[..]);
+
     install_cancel_handlers();
+    var log_cursors: LogCursor[>..<] = [];
+    if opts.stream_logs {
+        poll_log_stream(logs_dir[..], "all", log_cursors, false);
+    }
+
     var last_entry_fps: u64[>..] = [];
     var last_shared, last_cnt = compute_scoped_fingerprints(abs_proj[..], specs, last_entry_fps);
     if opts.watch {
         var wm: u8[>..] = [];
-        format(wm, "[kboot dev] Watching ", last_cnt, " source file(s) (per-service selective hot reload; Ctrl-C to stop)...\n");
+        format(wm, "[kboot dev] Watching ", last_cnt, " source file(s) (per-service selective hot reload + live topology reload; Ctrl-C to stop)...\n");
         write_stdout(wm[..]);
     } else {
         write_stdout("[kboot dev] Running under kpm supervision (watch disabled; Ctrl-C to stop)...\n");
     }
 
     while !is_cancelled() {
-        sleep_ms(250);
+        sleep_ms(200);
         if is_cancelled() { break; }
-        if !opts.watch || !need_k { continue; }
 
+        if opts.stream_logs {
+            poll_log_stream(logs_dir[..], "all", log_cursors, false);
+        }
+        if !opts.watch { continue; }
+
+        // 1. Live `kboot.dev.kcl` topology hot-reload (scale numprocs, ports, env, or services without restart!)
+        let cur_cfg_fp = compute_file_fp(cfg_path[..]);
+        if cur_cfg_fp != last_cfg_fp && cur_cfg_fp != 0 {
+            sleep_ms(120);
+            if is_cancelled() { break; }
+            last_cfg_fp = compute_file_fp(cfg_path[..]);
+            var new_specs: DevServiceSpec[>..<] = [];
+            if !load_dev_specs(opts, abs_proj[..], new_specs) {
+                write_stderr("[kboot dev] Invalid topology config — keeping previous kpm cluster alive.\n");
+            } else {
+                write_stdout("[kboot dev] Topology config changed -> re-applying kpm cluster...\n");
+                let t_topo = kboot_ddd::now_ms();
+                var new_need_k = false;
+                for i in new_specs.len {
+                    if new_specs[i].entry.len > 0 { new_need_k = true; break; }
+                }
+                if new_need_k && k_bin.len == 0 { let _ = find_k_bin(k_bin); }
+                if apply_kpm_topology(k_bin[..], kpm_bin[..], abs_proj[..], bin_dir[..], kpm_root[..], new_specs, t_topo) {
+                    specs.clear();
+                    for i in new_specs.len { specs.push(new_specs[i]); }
+                    need_k = new_need_k;
+                    log_cursors.clear();
+                    last_shared, last_cnt = compute_scoped_fingerprints(abs_proj[..], specs, last_entry_fps);
+                } else {
+                    write_stderr("[kboot dev] Topology reload failed.\n");
+                }
+            }
+            continue;
+        }
+
+        if !need_k { continue; }
+
+        // 2. Per-service selective incremental hot-reload
         var cur_entry_fps: u64[>..] = [];
         var cur_shared, cur_cnt = compute_scoped_fingerprints(abs_proj[..], specs, cur_entry_fps);
         var shared_changed = (cur_shared != last_shared) || (cur_cnt != last_cnt);
@@ -1220,9 +1360,9 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
     return 0;
 }
 
-// Companion management commands: `dev:ps`, `dev:status`, `dev:logs [target]`, `dev:restart [target]`, `dev:stop`.
+// Companion management commands: `dev:ps`, `dev:status`, `dev:logs [target] [-f]`, `dev:restart [target]`, `dev:stop`.
 fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u8[:],
-                  tail_lines: i32, as_json: bool) -> i32 {
+                  tail_lines: i32, as_json: bool, follow: bool) -> i32 {
     var kpm_bin: u8[>..] = [];
     if !find_kpm_bin(kpm_bin) {
         write_stderr("[kboot dev] ERROR: `kpm` supervisor not found. Run `kboot dev:install-kpm`.\n");
@@ -1265,7 +1405,20 @@ fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u
         argv_push(argv, "--tail");
         argv_push(argv, t_str[..]);
         argv_finish(argv);
-        return run_cmd_inherit(argv[..], abs_proj[..]);
+        let rc = run_cmd_inherit(argv[..], abs_proj[..]);
+        if !follow { return rc; }
+
+        var logs_dir: u8[>..] = [];
+        format(logs_dir, kpm_root[..], "/logs");
+        var cursors: LogCursor[>..<] = [];
+        poll_log_stream(logs_dir[..], target, cursors, true);
+        install_cancel_handlers();
+        while !is_cancelled() {
+            sleep_ms(150);
+            if is_cancelled() { break; }
+            poll_log_stream(logs_dir[..], target, cursors, false);
+        }
+        return 0;
     }
     if action == "restart" {
         var k_bin: u8[>..] = [];
