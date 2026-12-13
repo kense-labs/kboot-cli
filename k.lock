@@ -2,9 +2,9 @@ KLOCK	1
 project	kboot_cli	.	0.6.0	1dc5524de964d621276794dc8e17c9d999645482b5459f2b8dc388bbc521cf69
 path	kboot_ddd	../kboot-ddd	0.5.0		beb63c7899e56d955aae97d8a93622b4e67470a4998b6ff059e5ebb892e41cfa	
 path	kboot_config	../kboot-config	0.5.0		5da587af54e2a204d812c9145b88412d5c45a3cd5944c7bdd5b1396e1025c395	
-path	kboot_orm	../kboot-orm	0.5.0		0e9a4cffa3ebfda0f140c2d0361409fc87d4b94c5e6fe666299cdb26de76b5f8	
+path	kboot_orm	../kboot-orm	0.5.0		64c36167144c55eed18d633c3330313c01999ca35479a1ef2742d44f4cb54e1f	
 edge	0	1	run	
 edge	0	2	run	
 edge	0	3	run	
 edge	3	1	run	
-checksum	9d4755064e071432d520951cd0449bbba3cccfe2abad31e6b7a339f7d5f9696c
+checksum	759cf99e94a0732e669eed40df719fb94a389d31e7697d2a7570178ed9a9a5c1
