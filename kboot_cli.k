@@ -50,7 +50,38 @@ fn render_help(out: u8[>..]&) {
         """);
 }
 
+fn cli_is_valid_ident(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 63 { return false; }
+    let c0 = s[0];
+    if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') { return false; }
+    for c in s {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn cli_is_safe_str_arg(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 127 { return false; }
+    for c in s {
+        if c < 32 || c == 127 || c == '"' || c == '\\' { return false; }
+    }
+    return true;
+}
+
+fn cli_is_valid_version_id(s: const u8[:]) -> bool {
+    if s.len == 0 || s.len > 32 { return false; }
+    for c in s {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn gen_aggregate_code(context: const u8[:], name: const u8[:], out: u8[>..]&) {
+    if !cli_is_valid_ident(context) || !cli_is_valid_ident(name) { return; }
     format(out,
         "// DDD Aggregate Root: ", name, " (Bounded Context: ", context, ")\n",
         "namespace ", context, ";\n\n",
@@ -66,12 +97,13 @@ fn gen_aggregate_code(context: const u8[:], name: const u8[:], out: u8[>..]&) {
         "        return ", name, " { meta: kboot_ddd::AggregateMeta { .. }, title: \"\" }, kboot_ddd::err_validation(\"title\", \"title is required\");\n",
         "    }\n",
         "    let meta = kboot_ddd::aggregate_create(\"", context, "\");\n",
-        "    let _ = kboot_ddd::collector_record(events, \"", context, ".created\", \"", name, "\", meta, ctx, \"{}\");\n",
+        "    let _ = events.record(\"", context, ".created\", \"", name, "\", meta, ctx, \"{}\");\n",
         "    return ", name, " { meta: meta, title: kboot_ddd::clip(title, 127) }, kboot_ddd::ok_err();\n",
         "}\n");
 }
 
 fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..]&) {
+    if !cli_is_valid_ident(name) || !cli_is_safe_str_arg(route_prefix) || route_prefix[0] != '/' { return; }
     format(out,
         "// Declarative HTTP Controller: ", name, " (auto-discovered via namespace kboot_routes)\n",
         "namespace ", name, ";\n\n",
@@ -86,7 +118,7 @@ fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..
         "@kboot_http::OpenApi(\"List ", name, "\", \"", name, "\")\n",
         "fn kboot_routes::list_", name, "<Ctx>(ctx: Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
         "    let _ = ctx; let _ = req;\n",
-        "    kboot_http::resp_json(resp, 200, \"{\\\"data\\\":[]}\");\n",
+        "    let _ = resp.json(200, \"{\\\"data\\\":[]}\");\n",
         "}\n\n",
         "@kboot_http::Post(\"", route_prefix, "\")\n",
         "@kboot_http::RequireRole(\"member\")\n",
@@ -96,11 +128,12 @@ fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..
         "    let _ = ctx;\n",
         "    var input = Create", name, "Input { .. };\n",
         "    if !kboot_http::bind_and_validate(req, resp, input) { return; }\n",
-        "    kboot_http::resp_json_struct(resp, 201, input);\n",
+        "    let _ = resp.json_struct(201, input);\n",
         "}\n");
 }
 
 fn gen_model_code(name: const u8[:], table: const u8[:], out: u8[>..]&) {
+    if !cli_is_valid_ident(name) || !cli_is_valid_ident(table) { return; }
     format(out,
         "// Declarative ORM Model: ", name, " (auto-migrated via namespace kboot_models)\n",
         "import kboot.prelude;\n\n",
@@ -116,6 +149,7 @@ fn gen_model_code(name: const u8[:], table: const u8[:], out: u8[>..]&) {
 }
 
 fn gen_listener_code(event_name: const u8[:], name: const u8[:], out: u8[>..]&) {
+    if !cli_is_safe_str_arg(event_name) || !cli_is_valid_ident(name) { return; }
     format(out,
         "// Declarative DDD Event Listener: ", name, " (auto-discovered via namespace kboot_listeners)\n",
         "import kboot.prelude;\n",
@@ -127,6 +161,7 @@ fn gen_listener_code(event_name: const u8[:], name: const u8[:], out: u8[>..]&) 
 }
 
 fn gen_migration_code(version: const u8[:], name: const u8[:], out: u8[>..]&) {
+    if !cli_is_valid_version_id(version) || !cli_is_valid_ident(name) { return; }
     format(out,
         "// KBoot Migration ", version, ": ", name, "\n",
         "import kboot_orm;\n",
@@ -139,6 +174,7 @@ fn gen_migration_code(version: const u8[:], name: const u8[:], out: u8[>..]&) {
 }
 
 fn gen_job_code(queue: const u8[:], name: const u8[:], out: u8[>..]&) {
+    if !cli_is_safe_str_arg(queue) || !cli_is_valid_ident(name) { return; }
     format(out,
         "// KBoot Durable Job: ", name, " (auto-discovered via namespace kboot_jobs)\n",
         "import std;\n",
@@ -156,6 +192,7 @@ fn gen_job_code(queue: const u8[:], name: const u8[:], out: u8[>..]&) {
 }
 
 fn gen_workflow_code(name: const u8[:], out: u8[>..]&) {
+    if !cli_is_valid_ident(name) { return; }
     format(out,
         "// KBoot Durable Workflow: ", name, " (auto-discovered via namespace kboot_workflows)\n",
         "import std;\n",
@@ -165,17 +202,18 @@ fn gen_workflow_code(name: const u8[:], out: u8[>..]&) {
         "@kboot_workflow::WorkflowDef(\"", name, "\", 1)\n",
         "fn kboot_workflows::", name, "<Ctx>(db: const kboot_orm::Db&, ctx: Ctx&, workflow_id: const u8[:]) -> bool {\n",
         "    let _ = ctx;\n",
+        "    let wf = kboot_workflow::wf_handle(db, workflow_id);\n",
         "    var step1_out: u8[>..] = [];\n",
-        "    let ok1 = kboot_workflow::wf_step(db, workflow_id, \"step_1\", step1_out) { res =>\n",
+        "    let ok1 = wf.step(\"step_1\", step1_out) { res =>\n",
         "        res.append(\"{\\\"done\\\":true}\");\n",
         "        true\n",
         "    };\n",
         "    if !ok1 { return false; }\n",
         "    var sig_payload: u8[>..] = [];\n",
-        "    if !kboot_workflow::wf_wait_signal(db, workflow_id, \"approval\", sig_payload) {\n",
+        "    if !wf.wait_signal(\"approval\", sig_payload) {\n",
         "        return false;\n",
         "    }\n",
-        "    let _ = kboot_workflow::wf_complete(db, workflow_id, sig_payload[..]);\n",
+        "    let _ = wf.complete(sig_payload[..]);\n",
         "    return true;\n",
         "}\n");
 }
@@ -211,6 +249,10 @@ fn run_doctor(out: u8[>..]&) -> bool {
 }
 
 fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> bool {
+    if !is_valid_service_name(app_name) {
+        format(out, "ERROR: invalid app name `", app_name, "` (must match [A-Za-z0-9_-], max 63 bytes, not starting with '-')\n");
+        return false;
+    }
     let _ = make_dir(dir);
     let _ = make_dir(str(dir, "/domain"));
     let _ = make_dir(str(dir, "/application"));
@@ -221,7 +263,7 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
     var kcl_text: u8[>..] = [];
     format(kcl_text,
         "package {\n    name = \"", app_name, "\"\n    version = \"0.1.0\"\n    license = \"MIT\"\n    edition = \"2026\"\n}\n",
-        "toolchain { version = \">=0.4.0\" }\n",
+        "toolchain { version = \">=0.8.3\" }\n",
         "dependencies {}\n",
         "build { entry = \"main.k\" output = \"build\" }\n",
         "test { directory = \"tests\" }\n");
@@ -237,7 +279,7 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
 
     var main_code: u8[>..] = [];
     format(main_code,
-        "// ", app_name, " — KBoot v0.4.0 Declarative Decorator Application Entry Point\n",
+        "// ", app_name, " — KBoot Declarative Decorator Application Entry Point\n",
         "import std;\n",
         "import kboot;\n",
         "import kboot_config;\n",
@@ -246,7 +288,10 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
         "import interfaces.workspaces_controller;\n\n",
         "struct AppCtx { db: kboot_orm::Db }\n\n",
         "fn main() {\n",
+        "    var cfg = kboot_config::Config { .. };\n",
+        "    let _ = cfg.load_dotenv_file(\".env\", false);\n",
         "    var app = kboot::configure(\"", app_name, "\", \"0.1.0\");\n",
+        "    let _ = app.apply_config(cfg);\n",
         "    var db, _ = kboot_orm::db_open_sqlite(app.db_path[..]);\n",
         "    defer kboot_orm::db_close(db);\n",
         "    let _ = kboot::bootstrap_app(db);\n",
@@ -317,11 +362,12 @@ fn parse_i32_dec(s: const u8[:], fallback: i32) -> i32 {
     var neg = false;
     var idx: i64 = 0;
     if t[0] == '-' { neg = true; idx = 1; }
-    if idx >= t.len { return fallback; }
+    if idx >= t.len || t.len - idx > 11 { return fallback; }
     while idx < t.len {
         let ch = t[idx];
         if ch < '0' || ch > '9' { return fallback; }
         v = v * 10 + (ch - '0');
+        if (!neg && v > 2147483647) || (neg && v > 2147483648) { return fallback; }
         idx += 1;
     }
     return (if neg { -v } else { v }) as! i32;
@@ -356,54 +402,73 @@ fn find_in_path(bin_name: const u8[:], out: u8[>..]&) -> bool {
     return false;
 }
 
+fn resolve_if_rel(out: u8[>..]&) -> bool {
+    if out.len == 0 { return false; }
+    if out[0] == '/' { return true; }
+    var base: u8[>..] = [];
+    if !cwd(base) || base.len == 0 { return true; }
+    var abs: u8[>..] = [];
+    format(abs, base[..], "/", out[..]);
+    out.clear();
+    out.append(abs[..]);
+    return true;
+}
+
 fn find_k_bin(out: u8[>..]&) -> bool {
     out.clear();
-    if env("K_BIN", out) && out.len > 0 && file_exists(out[..]) { return true; }
+    if env("K_BIN", out) && out.len > 0 && file_exists(out[..]) { return resolve_if_rel(out); }
     out.clear();
-    if env("K", out) && out.len > 0 && file_exists(out[..]) { return true; }
+    if env("K", out) && out.len > 0 && file_exists(out[..]) { return resolve_if_rel(out); }
     out.clear();
 
-    var rdir: u8[>..] = [];
-    if resource_dir(rdir) {
-        let c1 = str(rdir[..], "../../kcl/build/k");
-        if file_exists(c1) { out.append(c1); return true; }
-    }
-    if find_in_path("k", out) { return true; }
-    if file_exists("../kcl/build/k") { out.append("../kcl/build/k"); return true; }
-    if file_exists("../../kcl/build/k") { out.append("../../kcl/build/k"); return true; }
+    if find_in_path("k", out) { return resolve_if_rel(out); }
     var home: u8[>..] = [];
     if env("HOME", home) && home.len > 0 {
         let lh = str(home[..], "/.local/bin/k");
-        if file_exists(lh) { out.append(lh); return true; }
+        if file_exists(lh) { out.append(lh); return resolve_if_rel(out); }
     }
     return false;
 }
 
 fn find_kpm_bin(out: u8[>..]&) -> bool {
     out.clear();
-    if env("KPM_BIN", out) && out.len > 0 && file_exists(out[..]) { return true; }
+    if env("KPM_BIN", out) && out.len > 0 && file_exists(out[..]) { return resolve_if_rel(out); }
     out.clear();
     var rdir: u8[>..] = [];
     if resource_dir(rdir) {
         let c0 = str(rdir[..], "kpm-prefix/bin/kpm");
-        if file_exists(c0) { out.append(c0); return true; }
+        if file_exists(c0) { out.append(c0); return resolve_if_rel(out); }
         let c1 = str(rdir[..], "kpm");
-        if file_exists(c1) { out.append(c1); return true; }
+        if file_exists(c1) { out.append(c1); return resolve_if_rel(out); }
     }
-    if find_in_path("kpm", out) { return true; }
-    if file_exists("build/kpm-prefix/bin/kpm") { out.append("build/kpm-prefix/bin/kpm"); return true; }
-    if file_exists("../build/kpm-prefix/bin/kpm") { out.append("../build/kpm-prefix/bin/kpm"); return true; }
-    if file_exists("../../build/kpm-prefix/bin/kpm") { out.append("../../build/kpm-prefix/bin/kpm"); return true; }
+    if find_in_path("kpm", out) { return resolve_if_rel(out); }
+    if file_exists("build/kpm-prefix/bin/kpm") { out.append("build/kpm-prefix/bin/kpm"); return resolve_if_rel(out); }
+    if file_exists("../build/kpm-prefix/bin/kpm") { out.append("../build/kpm-prefix/bin/kpm"); return resolve_if_rel(out); }
+    if file_exists("../../build/kpm-prefix/bin/kpm") { out.append("../../build/kpm-prefix/bin/kpm"); return resolve_if_rel(out); }
     var home: u8[>..] = [];
     if env("HOME", home) && home.len > 0 {
         let lh = str(home[..], "/.local/bin/kpm");
-        if file_exists(lh) { out.append(lh); return true; }
+        if file_exists(lh) { out.append(lh); return resolve_if_rel(out); }
     }
     return false;
 }
 
+fn cli_has_nul_or_cr(s: const u8[:]) -> bool {
+    for c in s { if c == 0 || c == '\r' || c == '\n' { return true; } }
+    return false;
+}
+
+fn is_valid_host(h: const u8[:]) -> bool {
+    if h.len == 0 || h.len > 63 { return false; }
+    for hc in h { if hc <= 32 || hc == 127 || hc == '"' || hc == '\'' { return false; } }
+    return true;
+}
+
+// Strip any embedded NUL bytes inside argv_push so untrusted values can never split into extra CLI flags!
 fn argv_push(argv: u8[>..]&, s: const u8[:]) {
-    argv.append(s);
+    for c in s {
+        if c != 0 { argv.push(c); }
+    }
     argv.push(0);
 }
 
@@ -443,6 +508,43 @@ fn run_cmd_capture(argv: const u8[:], cwd_path: const u8[:], out_buf: u8[>..]&) 
 //       depends = "db"
 //       env = "DATABASE_PATH=.kboot/dev.db"
 //   }
+fn is_valid_service_name(name: const u8[:]) -> bool {
+    if name.len == 0 || name.len > 63 || name[0] == '-' { return false; }
+    for c in name {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if !ok { return false; }
+    }
+    return true;
+}
+
+fn strip_inline_comment_unquoted(s: const u8[:]) -> const u8[:] {
+    let t = trim(s);
+    var quote: u8 = 0;
+    var i: i64 = 0;
+    while i < t.len {
+        let c = t[i];
+        if quote != 0 {
+            if c == '\\' && i + 1 < t.len {
+                i += 2;
+                continue;
+            }
+            if c == quote { quote = 0; }
+            i += 1;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if c == '#' { return trim(t[..i]); }
+        if c == '/' && i + 1 < t.len && t[i + 1] == '/' { return trim(t[..i]); }
+        i += 1;
+    }
+    return t;
+}
+
 fn parse_dev_config(text: const u8[:], specs: DevServiceSpec[>..<]&) -> bool {
     specs.clear();
     var in_svc = false;
@@ -466,6 +568,10 @@ fn parse_dev_config(text: const u8[:], specs: DevServiceSpec[>..<]&) -> bool {
                 let q2 = find(rest, "\"");
                 if q2 <= 0 { return false; }
                 let sname = rest[..q2];
+                if !is_valid_service_name(sname) { return false; }
+                for si in specs.len {
+                    if specs[si].name[..] == sname { return false; }
+                }
                 cur = DevServiceSpec { name: kboot_ddd::clip(sname, 63), .. };
                 env_buf.clear();
                 in_svc = true;
@@ -473,7 +579,13 @@ fn parse_dev_config(text: const u8[:], specs: DevServiceSpec[>..<]&) -> bool {
             continue;
         }
 
-        if line[..] == "}" {
+        if strip_inline_comment_unquoted(line) == "}" {
+            if cur.entry.len == 0 && cur.cmd.len == 0 { return false; }
+            if cur.port <= 0 || cur.port > 65535 { return false; }
+            if cur.numprocs < 1 || cur.numprocs > 256 || (cur.port as i64) + cur.numprocs - 1 > 65535 {
+                return false;
+            }
+            if env_buf.len > 511 { return false; }
             cur.env_lines = kboot_ddd::clip(env_buf[..], 511);
             specs.push(cur);
             in_svc = false;
@@ -483,17 +595,33 @@ fn parse_dev_config(text: const u8[:], specs: DevServiceSpec[>..<]&) -> bool {
         let eq = find(line, "=");
         if eq <= 0 { continue; }
         let k = trim(line[..eq]);
-        let v = unquote_kcl(line[eq + 1..]);
+        let raw_v = strip_inline_comment_unquoted(line[eq + 1..]);
+        let v = unquote_kcl(raw_v);
+        if cli_has_nul_or_cr(v) { return false; }
 
-        if k == "entry" { cur.entry = kboot_ddd::clip(v, 255); }
+        if k == "entry" {
+            if v.len > 0 && v[0] == '-' { return false; }
+            cur.entry = kboot_ddd::clip(v, 255);
+        }
         else if k == "cmd" { cur.cmd = kboot_ddd::clip(v, 255); }
         else if k == "cwd" { cur.cwd = kboot_ddd::clip(v, 255); }
-        else if k == "depends" { cur.depends = kboot_ddd::clip(v, 63); }
-        else if k == "host" { cur.host = kboot_ddd::clip(v, 63); }
-        else if k == "port" { cur.port = parse_i32_dec(v, 8000); }
+        else if k == "depends" {
+            if v.len > 0 && !is_valid_service_name(v) { return false; }
+            cur.depends = kboot_ddd::clip(v, 63);
+        }
+        else if k == "host" {
+            if !is_valid_host(v) { return false; }
+            cur.host = kboot_ddd::clip(v, 63);
+        }
+        else if k == "port" {
+            let pv = parse_i32_dec(v, -1);
+            if pv <= 0 || pv > 65535 { return false; }
+            cur.port = pv;
+        }
         else if k == "numprocs" || k == "workers" {
-            let n = parse_i32_dec(v, 1);
-            cur.numprocs = if n > 0 { n } else { 1 };
+            let n = parse_i32_dec(v, -1);
+            if n < 1 || n > 256 { return false; }
+            cur.numprocs = n;
         }
         else if k == "pre_start" { cur.pre_start = kboot_ddd::clip(v, 255); }
         else if k == "health_cmd" { cur.health_cmd = kboot_ddd::clip(v, 255); }
@@ -522,8 +650,9 @@ fn detect_project_defaults(project_dir: const u8[:], name_out: u8[>..]&, entry_o
             if eq <= 0 { continue; }
             let k = trim(line[..eq]);
             let v = unquote_kcl(line[eq + 1..]);
-            if k == "name" && name_out.len == 0 && v.len > 0 { name_out.append(v); }
-            if k == "entry" && entry_out.len == 0 && v.len > 0 { entry_out.append(v); }
+            if cli_has_nul_or_cr(v) { continue; }
+            if k == "name" && name_out.len == 0 && v.len > 0 && is_valid_service_name(v) { name_out.append(v); }
+            if k == "entry" && entry_out.len == 0 && v.len > 0 && v[0] != '-' { entry_out.append(v); }
         }
     }
     if name_out.len == 0 { name_out.append("app"); }
@@ -568,7 +697,7 @@ fn compute_watch_fingerprint(root_dir: const u8[:]) -> u64, i64 {
     var full: u8[>..] = [];
     var visited_dirs: i64 = 0;
 
-    while qpos < queue.len && visited_dirs < 512 {
+    while qpos < queue.len && visited_dirs < 4096 {
         let qnl = find(queue[qpos..], "\n");
         let qend = if qnl < 0 { queue.len } else { qpos + qnl };
         let dir = queue[qpos..qend];
@@ -587,44 +716,25 @@ fn compute_watch_fingerprint(root_dir: const u8[:]) -> u64, i64 {
             if name.len == 0 { continue; }
             full.clear();
             format(full, dir, "/", name);
-            if is_dir(full[..]) {
+            let kind = stat_kind(full[..], false);
+            if kind == 3 { continue; } // Skip symlinks to prevent traversal cycles
+            if kind == 2 {
                 if !is_ignored_dir(name) {
                     queue.append(full[..]);
                     queue.push('\n');
                 }
-            } else if is_watched_file(name) {
+            } else if kind == 1 && is_watched_file(name) {
                 fnv1a_mix(h, full[..]);
-                fnv1a_mix_i64(h, stat_size(full[..], true));
-                fnv1a_mix_i64(h, stat_mtime(full[..], true));
+                fnv1a_mix_i64(h, stat_size(full[..], false));
+                fnv1a_mix_i64(h, stat_mtime(full[..], false));
                 count += 1;
             }
         }
     }
+    if qpos < queue.len {
+        write_stderr("[kboot dev] WARN: watch directory limit (4096) reached; some subdirectories not watched.\n");
+    }
     return h, count;
-}
-
-fn build_dev_service(k_bin: const u8[:], svc_dir: const u8[:], entry: const u8[:],
-                     out_bin: const u8[:], atomic_swap: bool) -> bool {
-    var target: u8[>..] = [];
-    format(target, out_bin, if atomic_swap { ".next" } else { "" });
-
-    var argv: u8[>..] = [];
-    argv_push(argv, k_bin);
-    argv_push(argv, "build");
-    argv_push(argv, entry);
-    argv_push(argv, "-o");
-    argv_push(argv, target[..]);
-    argv_finish(argv);
-
-    let rc = run_cmd_inherit(argv[..], svc_dir);
-    if rc != 0 {
-        if atomic_swap && file_exists(target[..]) { let _ = delete_file(target[..]); }
-        return false;
-    }
-    if atomic_swap {
-        if !rename_file(target[..], out_bin) { return false; }
-    }
-    return true;
 }
 
 fn kpm_simple_cmd(kpm_bin: const u8[:], kpm_root: const u8[:], subcmd: const u8[:],
@@ -652,6 +762,26 @@ fn load_dev_specs(opts: const DevOptions&, abs_proj: const u8[:], specs: DevServ
         format(cfg_path, abs_proj, "/kboot.dev.kcl");
     }
 
+    if opts.entry_override.len > 0 && (opts.entry_override[0] == '-' || cli_has_nul_or_cr(opts.entry_override[..])) {
+        write_stderr("[kboot dev] ERROR: invalid --entry value\n");
+        return false;
+    }
+    if opts.host_override.len > 0 && !is_valid_host(opts.host_override[..]) {
+        write_stderr("[kboot dev] ERROR: invalid --host value\n");
+        return false;
+    }
+    if opts.port_override != 0 && (opts.port_override < 1 || opts.port_override > 65535) {
+        write_stderr("[kboot dev] ERROR: --port must be in 1..65535\n");
+        return false;
+    }
+    if opts.workers_override != 0 && (opts.workers_override < 1 || opts.workers_override > 256) {
+        write_stderr("[kboot dev] ERROR: --workers must be in 1..256\n");
+        return false;
+    }
+    if opts.proxy_port != 0 && (opts.proxy_port < 1 || opts.proxy_port > 65535) {
+        write_stderr("[kboot dev] ERROR: --proxy port must be in 1..65535\n");
+        return false;
+    }
     if file_exists(cfg_path[..]) {
         var text: u8[>..] = [];
         if !read_file(cfg_path[..], text) || !parse_dev_config(text[..], specs) {
@@ -664,6 +794,10 @@ fn load_dev_specs(opts: const DevOptions&, abs_proj: const u8[:], specs: DevServ
             if opts.host_override.len > 0 { specs[0].host = opts.host_override; }
             if opts.port_override > 0 { specs[0].port = opts.port_override; }
             if opts.workers_override > 0 { specs[0].numprocs = opts.workers_override; }
+            if (specs[0].port as i64) + specs[0].numprocs - 1 > 65535 {
+                write_stderr("[kboot dev] ERROR: port + workers exceeds 65535\n");
+                return false;
+            }
         }
         return true;
     }
@@ -679,12 +813,18 @@ fn load_dev_specs(opts: const DevOptions&, abs_proj: const u8[:], specs: DevServ
     var dname: u8[>..] = [];
     var dentry: u8[>..] = [];
     detect_project_defaults(abs_proj, dname, dentry);
+    let eff_port = if opts.port_override > 0 { opts.port_override } else { 8000 };
+    let eff_workers = if opts.workers_override > 0 { opts.workers_override } else { 1 };
+    if (eff_port as i64) + eff_workers - 1 > 65535 {
+        write_stderr("[kboot dev] ERROR: port + workers exceeds 65535\n");
+        return false;
+    }
     let svc = DevServiceSpec {
         name: kboot_ddd::clip(dname[..], 63),
         entry: if opts.entry_override.len > 0 { opts.entry_override } else { kboot_ddd::clip(dentry[..], 255) },
         host: if opts.host_override.len > 0 { opts.host_override } else { "127.0.0.1" },
-        port: if opts.port_override > 0 { opts.port_override } else { 8000 },
-        numprocs: if opts.workers_override > 0 { opts.workers_override } else { 1 },
+        port: eff_port,
+        numprocs: eff_workers,
         ..
     };
     specs.push(svc);
@@ -694,6 +834,7 @@ fn load_dev_specs(opts: const DevOptions&, abs_proj: const u8[:], specs: DevServ
 fn resolve_abs_project_dir(rel_dir: const u8[:], out: u8[>..]&) -> bool {
     out.clear();
     if realpath(rel_dir, out) { return true; }
+    if rel_dir.len > 0 && rel_dir != "." { return false; }
     return cwd(out);
 }
 
@@ -804,9 +945,12 @@ fn register_service_in_kpm(kpm_bin: const u8[:], kpm_root: const u8[:], abs_proj
 
 fn service_abs_dir(abs_proj: const u8[:], svc: const DevServiceSpec&, out: u8[>..]&) {
     out.clear();
-    if svc.cwd.len > 0 {
-        if svc.cwd[0] == '/' { out.append(svc.cwd[..]); }
-        else { format(out, abs_proj, "/", svc.cwd[..]); }
+    var rel = svc.cwd[..];
+    while starts_with(rel, "./") { rel = rel[2..]; }
+    while rel.len > 1 && rel[rel.len - 1] == '/' { rel = rel[..rel.len - 1]; }
+    if rel.len > 0 && rel != "." {
+        if rel[0] == '/' { out.append(rel); }
+        else { format(out, abs_proj, "/", rel); }
     } else {
         out.append(abs_proj);
     }
@@ -815,10 +959,13 @@ fn service_abs_dir(abs_proj: const u8[:], svc: const DevServiceSpec&, out: u8[>.
 fn service_entry_abs(abs_proj: const u8[:], svc: const DevServiceSpec&, out: u8[>..]&) {
     out.clear();
     if svc.entry.len == 0 { return; }
+    var rel = svc.entry[..];
+    while starts_with(rel, "./") { rel = rel[2..]; }
+    if rel.len == 0 { return; }
     var sdir: u8[>..] = [];
     service_abs_dir(abs_proj, svc, sdir);
-    if svc.entry[0] == '/' { out.append(svc.entry[..]); }
-    else { format(out, sdir[..], "/", svc.entry[..]); }
+    if rel[0] == '/' { out.append(rel); }
+    else { format(out, sdir[..], "/", rel); }
 }
 
 fn is_any_service_entry(full_path: const u8[:], abs_proj: const u8[:], specs: const DevServiceSpec[>..<]&) -> bool {
@@ -858,7 +1005,7 @@ fn compute_scoped_fingerprints(abs_proj: const u8[:], specs: const DevServiceSpe
     var full: u8[>..] = [];
     var visited_dirs: i64 = 0;
 
-    while qpos < queue.len && visited_dirs < 512 {
+    while qpos < queue.len && visited_dirs < 4096 {
         let qnl = find(queue[qpos..], "\n");
         let qend = if qnl < 0 { queue.len } else { qpos + qnl };
         let dir = queue[qpos..qend];
@@ -877,20 +1024,26 @@ fn compute_scoped_fingerprints(abs_proj: const u8[:], specs: const DevServiceSpe
             if name.len == 0 { continue; }
             full.clear();
             format(full, dir, "/", name);
-            if is_dir(full[..]) {
+            let kind = stat_kind(full[..], false);
+            if kind == 3 { continue; } // Skip symlinks to prevent traversal cycles
+            if kind == 2 {
                 if !is_ignored_dir(name) {
                     queue.append(full[..]);
                     queue.push('\n');
                 }
-            } else if is_watched_file(name) {
+            } else if kind == 1 && is_watched_file(name) {
+                if name == "kboot.dev.kcl" { continue; }
                 count += 1;
                 if !is_any_service_entry(full[..], abs_proj, specs) {
                     fnv1a_mix(h, full[..]);
-                    fnv1a_mix_i64(h, stat_size(full[..], true));
-                    fnv1a_mix_i64(h, stat_mtime(full[..], true));
+                    fnv1a_mix_i64(h, stat_size(full[..], false));
+                    fnv1a_mix_i64(h, stat_mtime(full[..], false));
                 }
             }
         }
+    }
+    if qpos < queue.len {
+        write_stderr("[kboot dev] WARN: watch directory limit (4096) reached; some subdirectories not watched.\n");
     }
     return h, count;
 }
@@ -1045,17 +1198,19 @@ fn install_kpm_tool(prefix_in: const u8[:]) -> i32 {
     var cmd: u8[>..] = [];
     format(cmd, "tmp=$(mktemp -d) && trap 'rm -rf \"$tmp\"' EXIT && ",
            "curl -fsSL --proto '=https' https://raw.githubusercontent.com/kense-labs/kpm/main/install.sh -o \"$tmp/install.sh\" && ",
-           "sh \"$tmp/install.sh\" --prefix ", prefix[..]);
+           "sh \"$tmp/install.sh\" --prefix \"$1\"");
     var argv: u8[>..] = [];
     argv_push(argv, "/bin/sh");
     argv_push(argv, "-c");
     argv_push(argv, cmd[..]);
+    argv_push(argv, "_");
+    argv_push(argv, prefix[..]);
     argv_finish(argv);
     return run_cmd_inherit(argv[..], "");
 }
 
 struct LogCursor {
-    name: u8[..63] = "",
+    name: u8[..127] = "",
     fd: u64 = 0,
     offset: i64 = 0,
 }
@@ -1100,7 +1255,7 @@ fn poll_log_stream(logs_dir: const u8[:], filter: const u8[:], cursors: LogCurso
         pos = if nl < 0 { entries.len } else { end + 1 };
         if !ends_with(fname, ".log") || fname.len <= 4 { continue; }
         let wname = fname[..fname.len - 4];
-        if !log_file_matches_filter(wname, filter) { continue; }
+        if wname.len > 127 || !log_file_matches_filter(wname, filter) { continue; }
 
         var full: u8[>..] = [];
         format(full, logs_dir, "/", fname);
@@ -1114,7 +1269,7 @@ fn poll_log_stream(logs_dir: const u8[:], filter: const u8[:], cursors: LogCurso
         if idx < 0 {
             let fd = os_reader::open(full[..]);
             if fd == 0 { continue; }
-            cursors.push(LogCursor { name: kboot_ddd::clip(wname, 63), fd: fd, offset: 0 });
+            cursors.push(LogCursor { name: kboot_ddd::clip(wname, 127), fd: fd, offset: 0 });
             idx = cursors.len - 1;
             if seed_only {
                 var sink: u8[>..] = [];
@@ -1129,8 +1284,8 @@ fn poll_log_stream(logs_dir: const u8[:], filter: const u8[:], cursors: LogCurso
                 continue;
             }
         }
-        if sz < cursors[idx].offset {
-            // Log file rotated or truncated: reopen cleanly from byte 0
+        if cursors[idx].fd == 0 || sz < cursors[idx].offset {
+            // Log file rotated/truncated or prior open transiently failed: reopen cleanly from byte 0
             if cursors[idx].fd != 0 { os_reader::close(cursors[idx].fd); }
             cursors[idx].fd = os_reader::open(full[..]);
             cursors[idx].offset = 0;
@@ -1166,6 +1321,18 @@ fn poll_log_stream(logs_dir: const u8[:], filter: const u8[:], cursors: LogCurso
             flush_stdout();
         }
     }
+    // Prune stale cursors whose log files were removed so file descriptors never leak
+    var ci: i64 = 0;
+    while ci < cursors.len {
+        var check_p: u8[>..] = [];
+        format(check_p, logs_dir, "/", cursors[ci].name[..], ".log");
+        if !file_exists(check_p[..]) {
+            if cursors[ci].fd != 0 { os_reader::close(cursors[ci].fd); }
+            swap_remove(cursors, ci);
+        } else {
+            ci += 1;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1184,10 +1351,39 @@ fn ascii_lower_eq(a: const u8[:], b: const u8[:]) -> bool {
     return true;
 }
 
-// Parse HTTP/1.1 Content-Length and rewrite Connection header to `close` for clean proxying.
+fn proxy_csv_contains_fold(csv: const u8[:], name: const u8[:]) -> bool {
+    var pos: i64 = 0;
+    while pos <= csv.len {
+        let comma = find(csv[pos..], ",");
+        let end = if comma < 0 { csv.len } else { pos + comma };
+        let tok = proxy_trim_ows(csv[pos..end]);
+        if tok.len > 0 && ascii_lower_eq(tok, name) { return true; }
+        if comma < 0 { break; }
+        pos = end + 1;
+    }
+    return false;
+}
+
+// Parse HTTP/1.1 headers and strip hop-by-hop headers (Connection + listed tokens, Keep-Alive, Proxy-Connection, TE, Upgrade, Expect).
 fn prepare_proxy_request(raw: const u8[:], header_end: i64, out: u8[>..]&) {
     out.clear();
     let head = raw[..header_end - 4]; // exclude final \r\n\r\n
+    // First pass: collect custom header names listed in Connection: ...
+    var conn_tokens: u8[>..] = [];
+    var scan: i64 = 0;
+    var first_scan = true;
+    while scan < head.len {
+        let crlf = find(head[scan..], "\r\n");
+        let end = if crlf < 0 { head.len } else { scan + crlf };
+        let line = head[scan..end];
+        scan = if crlf < 0 { head.len } else { end + 2 };
+        if first_scan { first_scan = false; continue; }
+        let col = find(line, ":");
+        if col > 0 && ascii_lower_eq(proxy_trim_ows(line[..col]), "connection") {
+            if conn_tokens.len > 0 { conn_tokens.push(','); }
+            conn_tokens.append(line[col + 1..]);
+        }
+    }
     var pos: i64 = 0;
     var first_line = true;
     while pos < head.len {
@@ -1202,8 +1398,15 @@ fn prepare_proxy_request(raw: const u8[:], header_end: i64, out: u8[>..]&) {
             continue;
         }
         let col = find(line, ":");
-        if col > 0 && ascii_lower_eq(trim(line[..col]), "connection") {
-            continue;
+        if col > 0 {
+            let hk = proxy_trim_ows(line[..col]);
+            let protected = ascii_lower_eq(hk, "host") || ascii_lower_eq(hk, "content-length") || ascii_lower_eq(hk, "transfer-encoding");
+            if ascii_lower_eq(hk, "connection") || ascii_lower_eq(hk, "keep-alive") ||
+               ascii_lower_eq(hk, "proxy-connection") || ascii_lower_eq(hk, "te") ||
+               ascii_lower_eq(hk, "upgrade") || ascii_lower_eq(hk, "expect") ||
+               (!protected && conn_tokens.len > 0 && proxy_csv_contains_fold(conn_tokens[..], hk)) {
+                continue;
+            }
         }
         out.append(line);
         out.append("\r\n");
@@ -1214,20 +1417,163 @@ fn prepare_proxy_request(raw: const u8[:], header_end: i64, out: u8[>..]&) {
     }
 }
 
-fn extract_content_length(head: const u8[:]) -> i64 {
+fn proxy_hex_digit(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { return (c - '0') as i64; }
+    if c >= 'a' && c <= 'f' { return (c - 'a' + 10) as i64; }
+    if c >= 'A' && c <= 'F' { return (c - 'A' + 10) as i64; }
+    return -1;
+}
+
+fn proxy_is_tchar(c: u8) -> bool {
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { return true; }
+    return c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' ||
+           c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' ||
+           c == '`' || c == '|' || c == '~';
+}
+
+fn proxy_trim_ows(s: const u8[:]) -> const u8[:] {
+    var a: i64 = 0;
+    var b = s.len;
+    while a < b && (s[a] == ' ' || s[a] == '\t') { a += 1; }
+    while b > a && (s[b - 1] == ' ' || s[b - 1] == '\t') { b -= 1; }
+    return s[a..b];
+}
+
+// Strict HTTP/1.1 framing extraction:
+// Returns >=0 on valid Content-Length, -2 on valid `Transfer-Encoding: chunked` (no CL),
+// -1 on malformed request line, duplicate Host, invalid/duplicate CL, CL+TE smuggling, non-tchar header names, or unsupported TE.
+fn extract_content_length_strict(head: const u8[:]) -> i64 {
+    if head.len == 0 { return -1; }
     var pos: i64 = 0;
+    let first_crlf = find(head, "\r\n");
+    let req_line = if first_crlf < 0 { head } else { head[..first_crlf] };
+    if req_line.len < 12 { return -1; }
+    for rc in req_line {
+        if rc == '\r' || rc == '\n' || rc == 0 { return -1; }
+    }
+    let sp1 = find(req_line, " ");
+    if sp1 <= 0 { return -1; }
+    for mi in sp1 { if !proxy_is_tchar(req_line[mi]) { return -1; } }
+    let r1 = req_line[sp1 + 1..];
+    let sp2 = find(r1, " ");
+    if sp2 <= 0 { return -1; }
+    let ver = r1[sp2 + 1..];
+    if ver != "HTTP/1.1" && ver != "HTTP/1.0" { return -1; }
+    pos = if first_crlf < 0 { head.len } else { first_crlf + 2 };
+
+    var host_cnt: i32 = 0;
+    var has_cl = false;
+    var has_te = false;
+    var te_chunked = false;
+    var cl_val: i64 = 0;
     while pos < head.len {
         let crlf = find(head[pos..], "\r\n");
         let end = if crlf < 0 { head.len } else { pos + crlf };
         let line = head[pos..end];
         pos = if crlf < 0 { head.len } else { end + 2 };
-        let col = find(line, ":");
-        if col > 0 && ascii_lower_eq(trim(line[..col]), "content-length") {
-            let v = parse_i32_dec(line[col + 1..], 0);
-            return if v > 0 { v } else { 0 };
+        var col: i64 = -1;
+        for li in line.len {
+            let lc = line[li];
+            if lc == '\r' || lc == '\n' || lc == 0 { return -1; }
+            if col < 0 {
+                if lc == ':' { col = li; }
+                else if !proxy_is_tchar(lc) { return -1; }
+            }
+        }
+        if col <= 0 { return -1; }
+        let name = line[..col];
+        if ascii_lower_eq(name, "host") {
+            host_cnt += 1;
+            if host_cnt > 1 { return -1; }
+            continue;
+        }
+        if ascii_lower_eq(name, "transfer-encoding") {
+            if has_te { return -1; }
+            has_te = true;
+            te_chunked = ascii_lower_eq(proxy_trim_ows(line[col + 1..]), "chunked");
+            if !te_chunked { return -1; }
+            continue;
+        }
+        if ascii_lower_eq(name, "content-length") {
+            if has_cl { return -1; }
+            let v_str = proxy_trim_ows(line[col + 1..]);
+            if v_str.len == 0 || v_str.len > 15 { return -1; }
+            for ch in v_str { if ch < '0' || ch > '9' { return -1; } }
+            let v, ok = parse_int(v_str, 10);
+            if !ok || v < 0 { return -1; }
+            has_cl = true;
+            cl_val = v;
         }
     }
-    return 0;
+    if ver == "HTTP/1.1" && host_cnt != 1 { return -1; }
+    if has_te && has_cl { return -1; }
+    if has_te { return -2; }
+    return cl_val;
+}
+
+// Validate & locate the end of an HTTP/1.1 chunked body (`raw` starts after `\r\n\r\n`).
+// Returns >0 exact chunked wire length, 0 if incomplete, -1 if malformed, -2 if > max_bytes.
+fn proxy_chunked_wire_end(raw: const u8[:], max_bytes: i64) -> i64 {
+    var pos: i64 = 0;
+    var total_payload: i64 = 0;
+    loop {
+        if pos >= raw.len { return 0; }
+        let crlf = find(raw[pos..], "\r\n");
+        if crlf < 0 { return if raw.len - pos > 1024 { -1 } else { 0 }; }
+        let full_line = raw[pos..pos + crlf];
+        for lc in full_line {
+            if lc == '\r' || lc == '\n' || lc == 0 { return -1; }
+        }
+        if full_line.len == 0 || full_line[0] == ' ' || full_line[0] == '\t' { return -1; }
+        var sz_line = full_line;
+        let semi = find(sz_line, ";");
+        if semi >= 0 { sz_line = sz_line[..semi]; }
+        var sz_end = sz_line.len;
+        while sz_end > 0 && (sz_line[sz_end - 1] == ' ' || sz_line[sz_end - 1] == '\t') { sz_end -= 1; }
+        let hex_s = sz_line[..sz_end];
+        if hex_s.len == 0 || hex_s.len > 15 { return -1; }
+        var sz: i64 = 0;
+        for ch in hex_s {
+            let d = proxy_hex_digit(ch);
+            if d < 0 { return -1; }
+            sz = (sz << 4) | d;
+        }
+        pos = pos + crlf + 2;
+        if sz == 0 {
+            var t_cnt: i32 = 0;
+            loop {
+                if pos + 2 > raw.len { return 0; }
+                if raw[pos] == '\r' && raw[pos + 1] == '\n' { return pos + 2; }
+                t_cnt += 1;
+                if t_cnt > 32 { return -1; }
+                let te = find(raw[pos..], "\r\n");
+                if te < 0 { return if raw.len - pos > 8192 { -1 } else { 0 }; }
+                let tline = raw[pos..pos + te];
+                var tcol: i64 = -1;
+                for ti in tline.len {
+                    let tc = tline[ti];
+                    if tc == '\r' || tc == '\n' || tc == 0 { return -1; }
+                    if tcol < 0 {
+                        if tc == ':' { tcol = ti; }
+                        else if !proxy_is_tchar(tc) { return -1; }
+                    }
+                }
+                if tcol <= 0 { return -1; }
+                pos = pos + te + 2;
+            }
+        }
+        if sz > max_bytes - total_payload { return -2; }
+        if sz > raw.len - pos || raw.len - pos - sz < 2 { return 0; }
+        if raw[pos + sz] != '\r' || raw[pos + sz + 1] != '\n' { return -1; }
+        total_payload += sz;
+        pos = pos + sz + 2;
+    }
+    return -1;
+}
+
+fn extract_content_length(head: const u8[:]) -> i64 {
+    let v = extract_content_length_strict(head);
+    return if v > 0 { v } else { 0 };
 }
 
 // Forward one client HTTP/1.1 connection to a live worker via Round-Robin with failover.
@@ -1235,29 +1581,105 @@ fn proxy_serve_client(client_sock: i64, svc: const DevServiceSpec&, rr_cursor: i
     defer net::close(client_sock);
     let _ = net::set_timeout(client_sock, 1500, 1500);
 
+    let t0 = kboot_ddd::now_ms();
     var raw: u8[>..] = [];
     var hdr_end: i64 = -1;
     while raw.len < 65536 {
+        if kboot_ddd::now_ms() - t0 > 5000 { break; }
         let n = net::read(client_sock, raw, 8192);
         if n <= 0 { break; }
         let sep = find(raw[..], "\r\n\r\n");
         if sep >= 0 { hdr_end = sep + 4; break; }
     }
-    if hdr_end < 0 { return; }
-
-    let clen = extract_content_length(raw[..hdr_end - 4]);
-    let want_total = hdr_end + clen;
-    while raw.len < want_total && raw.len < 1048576 {
-        let n = net::read(client_sock, raw, 16384);
-        if n <= 0 { break; }
+    if hdr_end <= 4 {
+        let _ = net::write_all(client_sock,
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"error\":\"bad_request\"}");
+        return;
     }
 
+    let clen = extract_content_length_strict(raw[..hdr_end - 4]);
+    if clen == -1 {
+        let _ = net::write_all(client_sock,
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"error\":\"bad_request\"}");
+        return;
+    }
+    var want_total: i64 = hdr_end;
+    // Reply 100 Continue if client sent Expect: 100-continue before waiting on request body
+    var expect_100 = false;
+    var epos: i64 = 0;
+    let head_s = raw[..hdr_end - 4];
+    while epos < head_s.len {
+        let ecrlf = find(head_s[epos..], "\r\n");
+        let eend = if ecrlf < 0 { head_s.len } else { epos + ecrlf };
+        let eline = head_s[epos..eend];
+        epos = if ecrlf < 0 { head_s.len } else { eend + 2 };
+        let ecol = find(eline, ":");
+        if ecol > 0 && ascii_lower_eq(proxy_trim_ows(eline[..ecol]), "expect") &&
+           ascii_lower_eq(proxy_trim_ows(eline[ecol + 1..]), "100-continue") {
+            expect_100 = true;
+        }
+    }
+    if clen == -2 {
+        if expect_100 && raw.len == hdr_end {
+            let _ = net::write_all(client_sock, "HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        // Chunked request body framing (up to 1MB)
+        loop {
+            let cend = proxy_chunked_wire_end(raw[hdr_end..], 1048576);
+            if cend > 0 { want_total = hdr_end + cend; break; }
+            if cend == -2 || raw.len > hdr_end + 1114112 {
+                let _ = net::write_all(client_sock,
+                    "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: 29\r\nConnection: close\r\n\r\n{\"error\":\"payload_too_large\"}");
+                return;
+            }
+            if cend == -1 {
+                let _ = net::write_all(client_sock,
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"error\":\"bad_request\"}");
+                return;
+            }
+            if kboot_ddd::now_ms() - t0 > 5000 {
+                let _ = net::write_all(client_sock,
+                    "HTTP/1.1 408 Request Timeout\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"error\":\"request_timeout\"}");
+                return;
+            }
+            let n = net::read(client_sock, raw, 16384);
+            if n <= 0 {
+                let _ = net::write_all(client_sock,
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"error\":\"truncated_body\"}");
+                return;
+            }
+        }
+    } else {
+        if clen > 1048576 {
+            let _ = net::write_all(client_sock,
+                "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: 29\r\nConnection: close\r\n\r\n{\"error\":\"payload_too_large\"}");
+            return;
+        }
+        want_total = hdr_end + clen;
+        if expect_100 && raw.len < want_total {
+            let _ = net::write_all(client_sock, "HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        while raw.len < want_total {
+            if kboot_ddd::now_ms() - t0 > 5000 { break; }
+            let n = net::read(client_sock, raw, 16384);
+            if n <= 0 { break; }
+        }
+        if raw.len < want_total {
+            let _ = net::write_all(client_sock,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"error\":\"truncated_body\"}");
+            return;
+        }
+    }
+
+    // Only allowlist strictly safe read-only HTTP methods for post-write retries
+    let safe_retry = starts_with(raw[..], "GET ") || starts_with(raw[..], "HEAD ") || starts_with(raw[..], "OPTIONS ");
+    let non_idemp = !safe_retry;
     var fwd: u8[>..] = [];
-    prepare_proxy_request(raw[..], hdr_end, fwd);
+    prepare_proxy_request(raw[..want_total], hdr_end, fwd);
 
     let host = if svc.host.len == 0 || svc.host[..] == "0.0.0.0" { "127.0.0.1" } else { svc.host[..] };
     let np = if svc.numprocs > 0 { svc.numprocs } else { 1 };
-    let start_idx = rr_cursor % np;
+    let start_idx = (rr_cursor & 0x7FFFFFFFFFFFFFFF) % np;
     rr_cursor += 1;
 
     for attempt in np {
@@ -1266,15 +1688,22 @@ fn proxy_serve_client(client_sock: i64, svc: const DevServiceSpec&, rr_cursor: i
         if up <= 0 { continue; }
         defer net::close(up);
         let _ = net::set_timeout(up, 5000, 5000);
-        if !net::write_all(up, fwd[..]) { continue; }
+        if !net::write_all(up, fwd[..]) {
+            if non_idemp { break; }
+            continue;
+        }
         var chunk: u8[>..] = [];
+        var got_bytes: i64 = 0;
         loop {
             chunk.clear();
             let n = net::read(up, chunk, 16384);
             if n <= 0 { break; }
+            got_bytes += n;
             if !net::write_all(client_sock, chunk[..]) { break; }
         }
-        return;
+        if got_bytes > 0 { return; }
+        // Request bytes were already transmitted to upstream; never replay non-idempotent mutations!
+        if non_idemp { break; }
     }
 
     let _ = net::write_all(client_sock,
@@ -1287,7 +1716,7 @@ fn find_proxy_service_idx(specs: const DevServiceSpec[>..<]&, target_name: const
     for i in specs.len {
         if specs[i].name[..] == target_name { return i; }
     }
-    return 0;
+    return -1;
 }
 
 fn apply_kpm_topology(k_bin: const u8[:], kpm_bin: const u8[:], abs_proj: const u8[:],
@@ -1318,6 +1747,22 @@ fn apply_kpm_topology(k_bin: const u8[:], kpm_bin: const u8[:], abs_proj: const 
     if !build_services_parallel(k_bin, abs_proj, bin_dir, specs, want_all, true, build_ok) {
         write_stderr("[kboot dev] ERROR: build failed.\n");
         return false;
+    }
+
+    // Validate depends references BEFORE shutting down the previous running kpm cluster
+    for i in specs.len {
+        if specs[i].depends.len > 0 {
+            var dep_found = false;
+            for j in specs.len {
+                if specs[j].name[..] == specs[i].depends[..] && j != i { dep_found = true; break; }
+            }
+            if !dep_found {
+                var ed: u8[>..] = [];
+                format(ed, "[kboot dev] ERROR: service `", specs[i].name[..], "` depends on unknown service `", specs[i].depends[..], "`\n");
+                write_stderr(ed[..]);
+                return false;
+            }
+        }
     }
 
     // Cleanly stop any previous kpm dev daemon in this project and reset topology
@@ -1420,15 +1865,21 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
     var proxy_listener: i64 = -1;
     var proxy_rr: i64 = 0;
     if opts.proxy_port > 0 {
-        proxy_listener = net::listen_tcp("127.0.0.1", opts.proxy_port);
-        if proxy_listener > 0 {
-            let pidx = find_proxy_service_idx(specs, opts.proxy_service[..]);
-            var pm: u8[>..] = [];
-            format(pm, "[kboot dev] Dev load-balancer proxy listening on http://127.0.0.1:", opts.proxy_port,
-                   " -> `", specs[pidx].name[..], "` (", specs[pidx].numprocs, " worker(s), Round-Robin failover)\n");
-            write_stdout(pm[..]);
+        let pidx = find_proxy_service_idx(specs, opts.proxy_service[..]);
+        if pidx < 0 {
+            var ep: u8[>..] = [];
+            format(ep, "[kboot dev] WARN: unknown --proxy-service `", opts.proxy_service[..], "`\n");
+            write_stderr(ep[..]);
         } else {
-            write_stderr("[kboot dev] WARN: failed to bind --proxy port\n");
+            proxy_listener = net::listen_tcp("127.0.0.1", opts.proxy_port);
+            if proxy_listener > 0 {
+                var pm: u8[>..] = [];
+                format(pm, "[kboot dev] Dev load-balancer proxy listening on http://127.0.0.1:", opts.proxy_port,
+                       " -> `", specs[pidx].name[..], "` (", specs[pidx].numprocs, " worker(s), Round-Robin failover)\n");
+                write_stdout(pm[..]);
+            } else {
+                write_stderr("[kboot dev] WARN: failed to bind --proxy port\n");
+            }
         }
     }
     defer { if proxy_listener > 0 { net::close(proxy_listener); } };
@@ -1456,8 +1907,13 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
                     net::close(cli);
                 }
                 served += 1;
-                cli = net::accept(proxy_listener, 0);
+                if served < 32 && !is_cancelled() {
+                    cli = net::accept(proxy_listener, 0);
+                } else {
+                    cli = -1;
+                }
             }
+            if cli > 0 { net::close(cli); }
             let now_p = kboot_ddd::now_ms();
             if now_p - last_poll_ms < 200 { continue; }
             last_poll_ms = now_p;
@@ -1564,6 +2020,10 @@ fn run_dev_server(opts: const DevOptions&) -> i32 {
 // Companion management commands: `dev:ps`, `dev:status`, `dev:logs [target] [-f]`, `dev:restart [target]`, `dev:stop`.
 fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u8[:],
                   tail_lines: i32, as_json: bool, follow: bool) -> i32 {
+    if target.len > 0 && target != "all" && !is_valid_service_name(target) {
+        write_stderr("[kboot dev] ERROR: invalid service target name.\n");
+        return 2;
+    }
     var kpm_bin: u8[>..] = [];
     if !find_kpm_bin(kpm_bin) {
         write_stderr("[kboot dev] ERROR: `kpm` supervisor not found. Run `kboot dev:install-kpm`.\n");

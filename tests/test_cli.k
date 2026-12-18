@@ -9,10 +9,16 @@ fn main() {
     var agg: u8[>..] = [];
     kboot_cli::gen_aggregate_code("workspace", "Workspace", agg);
     assert(find(agg, "@kboot_ddd::Aggregate(\"Workspace\", \"workspace\")") >= 0);
+    assert(find(agg, "events.record(") >= 0);
 
     var ctrl: u8[>..] = [];
     kboot_cli::gen_controller_code("workspaces_ctrl", "/v1/workspaces", ctrl);
     assert(find(ctrl, "@kboot_http::Get(\"/v1/workspaces\")") >= 0);
+    assert(find(ctrl, "resp.json(200") >= 0 && find(ctrl, "resp.json_struct(201") >= 0);
+
+    var wf_gen: u8[>..] = [];
+    kboot_cli::gen_workflow_code("onboard_wf", wf_gen);
+    assert(find(wf_gen, "wf_handle(db, workflow_id)") >= 0 && find(wf_gen, "wf.step(") >= 0);
 
     var mig: u8[>..] = [];
     kboot_cli::gen_migration_code("001", "create_workspaces", mig);
@@ -77,6 +83,100 @@ fn main() {
     kboot_cli::prepare_proxy_request(raw_http, sep + 4, fwd);
     assert(find(fwd[..], "Connection: close\r\n\r\n{\"amount\":10}") >= 0);
     assert(find(fwd[..], "keep-alive") < 0);
+
+    // Security regressions: reject traversal/option-injection/duplicate service names & ambiguous CL/TE
+    var bad_specs: kboot_cli::DevServiceSpec[>..<] = [];
+    assert(!kboot_cli::parse_dev_config("service \"../../evil\" {\n entry = \"a.k\"\n}\n", bad_specs));
+    assert(!kboot_cli::parse_dev_config("service \"--root\" {\n entry = \"a.k\"\n}\n", bad_specs));
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n port = 8080\n}\nservice \"api\" {\n port = 8081\n}\n", bad_specs));
+    assert(kboot_cli::parse_dev_config("service \"api\" {\n entry = \"main.k\"\n port = 19100 # inline comment\n} // end\n", bad_specs));
+    assert(bad_specs.len == 1 && bad_specs[0].port == 19100);
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 10") == -1);
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5") == -1);
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked") == -2);
+    assert(kboot_cli::proxy_chunked_wire_end("5\r\nhello\r\n0\r\n\r\n", 1024) == 15);
+    assert(kboot_cli::proxy_chunked_wire_end("1000\r\nhello\r\n", 1024) == -2);
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 13") == 13);
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nContent-Length: 13") == -1);
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.0\r\nContent-Length: 13") == 13);
+
+    // Pass-2 regressions: quoted inline comments, entry/depends option injection, strict header whitespace & hex chunk sizes
+    assert(kboot_cli::parse_dev_config("service \"api\" {\n entry = \"main.k\" // inline comment\n env = 'URL=http://a/b'\n}\n", bad_specs));
+    assert(bad_specs.len == 1 && bad_specs[0].entry[..] == "main.k" && bad_specs[0].env_lines[..] == "URL=http://a/b");
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n entry = \"--evil.k\"\n}\n", bad_specs));
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n depends = \"../bad\"\n}\n", bad_specs));
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nContent-Length : 5") == -1);
+    assert(kboot_cli::proxy_chunked_wire_end("+5\r\nhello\r\n0\r\n\r\n", 1024) == -1);
+    assert(kboot_cli::proxy_chunked_wire_end("-0\r\n\r\n", 1024) == -1);
+    assert(kboot_cli::proxy_chunked_wire_end(" 5\r\nhello\r\n0\r\n\r\n", 1024) == -1);
+
+    // Pass-3 regressions: scaffold app_name validation, port/numprocs/host bounds, strict duplicate CL & trailer validation
+    var sc_out: u8[>..] = [];
+    assert(!kboot_cli::scaffold_project("/tmp/kboot_bad_scaffold", "../evil", sc_out));
+    assert(!kboot_cli::scaffold_project("/tmp/kboot_bad_scaffold", "app\"inject", sc_out));
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n port = 70000\n}\n", bad_specs));
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n port = 4294975296\n}\n", bad_specs));
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n port = 19100\n numprocs = 300\n}\n", bad_specs));
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n host = \"127.0.0.1 bad\"\n port = 19100\n}\n", bad_specs));
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n host = \"127.0.0.1\nbad\"\n port = 19100\n}\n", bad_specs));
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5") == -1);
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nX-Bad\x0bName: 1\r\nContent-Length: 5") == -1);
+    assert(kboot_cli::proxy_chunked_wire_end("0\r\nX-A: b\nPOST /admin HTTP/1.1\r\n\r\n", 1024) == -1);
+    assert(kboot_cli::proxy_chunked_wire_end("0\r\nX-Valid: ok\r\n\r\n", 1024) == 18);
+
+    // Pass-4 regressions: NUL argv injection rejected, empty service block rejected, generator code-injection blocked,
+    // duplicate Host / bad request line rejected, hop-by-hop headers stripped, nonexistent --dir fails
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n entry = \"main.k\"\n env = \"A=1\x00--pre-start\"\n}\n", bad_specs));
+    assert(!kboot_cli::parse_dev_config("service \"api\" {\n port = 19100\n}\n", bad_specs));
+    var bad_gen: u8[>..] = [];
+    kboot_cli::gen_migration_code("001", "x\", \"\"); pwn(); //", bad_gen);
+    assert(bad_gen.len == 0);
+    kboot_cli::gen_model_code("Foo", "t\"); fn pwn(){}", bad_gen);
+    assert(bad_gen.len == 0);
+    assert(kboot_cli::extract_content_length_strict("POST / HTTP/1.1\r\nHost: a\r\nHost: b\r\nContent-Length: 5") == -1);
+    assert(kboot_cli::extract_content_length_strict("BADLINE\r\nContent-Length: 5") == -1);
+    var hop_fwd: u8[>..] = [];
+    let hop_req = "GET /ws HTTP/1.1\r\nHost: a\r\nConnection: Upgrade, X-Hop\r\nUpgrade: websocket\r\nX-Hop: leak\r\nKeep-Alive: timeout=5\r\nExpect: 100-continue\r\nX-Safe: ok\r\n\r\n";
+    kboot_cli::prepare_proxy_request(hop_req, hop_req.len, hop_fwd);
+    assert(find(hop_fwd[..], "Upgrade:") < 0 && find(hop_fwd[..], "X-Hop:") < 0 && find(hop_fwd[..], "Keep-Alive:") < 0 && find(hop_fwd[..], "Expect:") < 0 && find(hop_fwd[..], "X-Safe: ok") >= 0);
+    var bad_dir: u8[>..] = [];
+    assert(!kboot_cli::resolve_abs_project_dir("/nonexistent_kboot_dir_xyz_999", bad_dir));
+
+    // Final push >=95%: load_dev_specs validation branches + parse_dev_config escaped quotes
+    assert(kboot_cli::parse_dev_config("service \"esc\" {\n cmd = \"echo \\\"hi\\\"\"\n}\n", bad_specs));
+    var lo_specs: kboot_cli::DevServiceSpec[>..<] = [];
+    var o1 = kboot_cli::DevOptions { entry_override: "a\nb.k", .. };
+    assert(!kboot_cli::load_dev_specs(o1, ".", lo_specs));
+    var o2 = kboot_cli::DevOptions { host_override: "bad host", .. };
+    assert(!kboot_cli::load_dev_specs(o2, ".", lo_specs));
+    var o3 = kboot_cli::DevOptions { port_override: 70000, .. };
+    assert(!kboot_cli::load_dev_specs(o3, ".", lo_specs));
+    var o4 = kboot_cli::DevOptions { workers_override: 300, .. };
+    assert(!kboot_cli::load_dev_specs(o4, ".", lo_specs));
+    var o5 = kboot_cli::DevOptions { proxy_port: 70000, .. };
+    assert(!kboot_cli::load_dev_specs(o5, ".", lo_specs));
+    var o6 = kboot_cli::DevOptions { config_path: "/nonexistent_kboot_dev_999.kcl", .. };
+    assert(!kboot_cli::load_dev_specs(o6, ".", lo_specs));
+    assert(write_file("/tmp/kboot_bad_topo_test.kcl", "service \"../bad\" { cmd = \"true\" }\n"));
+    var o7 = kboot_cli::DevOptions { config_path: "/tmp/kboot_bad_topo_test.kcl", .. };
+    assert(!kboot_cli::load_dev_specs(o7, ".", lo_specs));
+    let _ = delete_file("/tmp/kboot_bad_topo_test.kcl");
+    assert(write_file("/tmp/kboot_ovf_topo_test.kcl", "service \"ovf\" { cmd = \"true\"\n port = 65535\n numprocs = 2 }\n"));
+    var o8 = kboot_cli::DevOptions { config_path: "/tmp/kboot_ovf_topo_test.kcl", .. };
+    assert(!kboot_cli::load_dev_specs(o8, ".", lo_specs));
+    let _ = delete_file("/tmp/kboot_ovf_topo_test.kcl");
+    var abs_d: u8[>..] = [];
+    let abs_svc = kboot_cli::DevServiceSpec { cwd: "/tmp/kboot_abs_dir", .. };
+    kboot_cli::service_abs_dir("/proj", abs_svc, abs_d);
+    assert(abs_d[..] == "/tmp/kboot_abs_dir");
+
+    // Pass-5 regressions: Connection header cannot strip Host/Content-Length/Transfer-Encoding; unknown proxy service returns -1
+    var smug_fwd: u8[>..] = [];
+    let smug_req = "POST /api HTTP/1.1\r\nHost: srv\r\nConnection: Host, Content-Length, Transfer-Encoding, X-Drop\r\nContent-Length: 4\r\nX-Drop: 1\r\n\r\nbody";
+    let smug_sep = find(smug_req, "\r\n\r\n");
+    kboot_cli::prepare_proxy_request(smug_req, smug_sep + 4, smug_fwd);
+    assert(find(smug_fwd[..], "Host: srv") >= 0 && find(smug_fwd[..], "Content-Length: 4") >= 0 && find(smug_fwd[..], "X-Drop:") < 0);
+    assert(kboot_cli::find_proxy_service_idx(bad_specs, "does_not_exist") == -1);
 
     print("kboot_cli tests passed");
 }

@@ -1,10 +1,12 @@
 KLOCK	1
-project	kboot_cli	.	0.6.0	4cb2f4ed10cd2d76ae0739530a42cb59bfd1cd1104636b3b59b13dfc7308dd56
-path	kboot_ddd	../kboot-ddd	0.5.0		dadcfc59dce70184927b3c97697e24c2df8386591c99207944a263b72cb1d502	
-path	kboot_config	../kboot-config	0.5.0		4b94561a8345060fe26ab3273edbaa93e73be64dd3db5bca7988a3544e8ba8ef	
-path	kboot_orm	../kboot-orm	0.5.0		50ee136396e2d8b37d5d3085455aa89a508f3d9c6385259ef1c40b61ea9c0ad2	
+project	kboot_cli	.	0.6.0	34573215e0665af1f0edefc58ff526bb196cb8fc9e0501dc53be10e80c5d2f97
+path	kboot_ddd	../kboot-ddd	0.5.0		5d0883cf6ea179fbf90cf0703f1d083715e539495c850b00a78c5e00dc8fc2a4	
+path	kboot_config	../kboot-config	0.5.0		4ed1471c0ab95f88d42230f45ada01c3f7bd05bd8f826cfbf27c3c2fe366c8fb	
+path	kboot_orm	../kboot-orm	0.5.0		0c6c399e5e61cc54e12e825f08b54b090533f58ff0901771b477062c5f39e31e	
+path	kcli	../../../kcli	1.0.0		632112b8cb6c7fa6743ce4c4df2b8f4601b054b63dc953f97504f61f918255d3	
 edge	0	1	run	
 edge	0	2	run	
 edge	0	3	run	
+edge	0	4	run	
 edge	3	1	run	
-checksum	b64596e2ac03d413b1f73fb8a4b2c80823cc241ae291f9fba7f69cf515fc1b93
+checksum	211dfdb4587d1140f5460e3f8b4b9f58ce6327fa73baef694aae6a7745cb580f
