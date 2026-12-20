@@ -148,6 +148,64 @@ struct MakeWorkflowCmd {
     name: u8[..127] = "",
 }
 
+@kcli::Command("audit", "Audit Pure-K, zero-vendor, lockfile, and 4-Layer DDD boundaries")
+struct AuditCmd {
+    @kcli::Flag("dir", "Project or workspace directory to audit")
+    dir: u8[..255] = ".",
+
+    @kcli::Flag("json", "Emit machine-readable JSON audit report")
+    as_json: bool = false,
+}
+
+@kcli::Command("export:kact", "Generate a Kense OS kact.kcl service snippet")
+struct ExportKactCmd {
+    @kcli::Positional("service", "Service name")
+    @kcli::Required()
+    service: u8[..63] = "",
+
+    @kcli::Positional("port", "HTTP listen port (1..65535)")
+    @kcli::Required()
+    port: i32 = 8080,
+
+    @kcli::Flag("entry", "Entrypoint .k file")
+    entry: u8[..127] = "main.k",
+}
+
+@kcli::Command("export:kfik", "Generate a Kense OS kfik gateway ACL snippet")
+struct ExportKfikCmd {
+    @kcli::Positional("service", "Service name")
+    @kcli::Required()
+    service: u8[..63] = "",
+
+    @kcli::Positional("prefix", "HTTP route prefix (e.g. /v1/orders)")
+    @kcli::Required()
+    prefix: u8[..127] = "",
+
+    @kcli::Positional("port", "Upstream service port (1..65535)")
+    @kcli::Required()
+    port: i32 = 8080,
+}
+
+@kcli::Command("db:migrate", "Apply SHA-256 drift-verified SQL migrations from a directory")
+struct DbMigrateCmd {
+    @kcli::Flag("db", "Database path or URL (sqlite path or postgres://...)")
+    @kcli::Required()
+    db: u8[..255] = "",
+
+    @kcli::Flag("dir", "Directory containing V001__name.sql migration files")
+    dir: u8[..255] = "migrations",
+
+    @kcli::Flag("dry-run", "Verify checksums and list pending migrations without modifying schema")
+    dry_run: bool = false,
+}
+
+@kcli::Command("db:status", "Inspect applied schema migration ledger as JSON")
+struct DbStatusCmd {
+    @kcli::Flag("db", "Database path or URL (sqlite path or postgres://...)")
+    @kcli::Required()
+    db: u8[..255] = "",
+}
+
 fn handle_dev(app: const kcli::AppSpec&, inv: kcli::Invocation&) -> i32 {
     var cli = DevCmd { .. };
     if !kcli::bind_struct(app, inv, cli) {
@@ -224,6 +282,11 @@ fn main() {
     let c_mig      = kcli::register_command<MakeMigrationCmd>(app);
     let c_job      = kcli::register_command<MakeJobCmd>(app);
     let c_wf       = kcli::register_command<MakeWorkflowCmd>(app);
+    let c_audit    = kcli::register_command<AuditCmd>(app);
+    let c_ekact    = kcli::register_command<ExportKactCmd>(app);
+    let c_ekfik    = kcli::register_command<ExportKfikCmd>(app);
+    let c_dbmig    = kcli::register_command<DbMigrateCmd>(app);
+    let c_dbstat   = kcli::register_command<DbStatusCmd>(app);
 
     let argv = args();
     var ctx = kcli::Context { .. };
@@ -329,6 +392,48 @@ fn main() {
                 kboot_cli::gen_workflow_code(cli.name[..], out);
                 if out.len == 0 { write_stderr("Invalid arguments for make:workflow\n"); out_rc = 2; }
                 else { write_stdout(out[..]); }
+            }
+        } else if inv.command == c_audit {
+            var cli = AuditCmd { .. };
+            if !kcli::bind_struct(a, inv, cli) { out_rc = 2; }
+            else {
+                let ok = kboot_cli::run_audit(cli.dir[..], cli.as_json, out);
+                write_stdout(out[..]);
+                out_rc = if ok { 0 } else { 1 };
+            }
+        } else if inv.command == c_ekact {
+            var cli = ExportKactCmd { .. };
+            if !kcli::bind_struct(a, inv, cli) { out_rc = 2; }
+            else if !kboot_cli::gen_kact_snippet(cli.service[..], cli.entry[..], cli.port, out) {
+                write_stderr("Invalid arguments for export:kact\n");
+                out_rc = 2;
+            } else {
+                write_stdout(out[..]);
+            }
+        } else if inv.command == c_ekfik {
+            var cli = ExportKfikCmd { .. };
+            if !kcli::bind_struct(a, inv, cli) { out_rc = 2; }
+            else if !kboot_cli::gen_kfik_acl(cli.service[..], cli.prefix[..], cli.port, out) {
+                write_stderr("Invalid arguments for export:kfik\n");
+                out_rc = 2;
+            } else {
+                write_stdout(out[..]);
+            }
+        } else if inv.command == c_dbmig {
+            var cli = DbMigrateCmd { .. };
+            if !kcli::bind_struct(a, inv, cli) { out_rc = 2; }
+            else {
+                let ok = kboot_cli::run_db_migrate(cli.db[..], cli.dir[..], cli.dry_run, out);
+                write_stdout(out[..]);
+                out_rc = if ok { 0 } else { 1 };
+            }
+        } else if inv.command == c_dbstat {
+            var cli = DbStatusCmd { .. };
+            if !kcli::bind_struct(a, inv, cli) { out_rc = 2; }
+            else {
+                let ok = kboot_cli::run_db_status(cli.db[..], out);
+                write_stdout(out[..]);
+                out_rc = if ok { 0 } else { 1 };
             }
         }
         let _ = c;

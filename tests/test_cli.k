@@ -178,5 +178,32 @@ fn main() {
     assert(find(smug_fwd[..], "Host: srv") >= 0 && find(smug_fwd[..], "Content-Length: 4") >= 0 && find(smug_fwd[..], "X-Drop:") < 0);
     assert(kboot_cli::find_proxy_service_idx(bad_specs, "does_not_exist") == -1);
 
+    var kact_s: u8[>..] = [];
+    assert(kboot_cli::gen_kact_snippet("orders", "main.k", 8080, kact_s));
+    assert(find(kact_s, "local_resource \"orders\"") >= 0 && find(kact_s, ":8080/health") >= 0);
+    var kfik_s: u8[>..] = [];
+    assert(kboot_cli::gen_kfik_acl("orders", "/v1/orders", 8080, kfik_s));
+    assert(find(kfik_s, "PathPrefix(`/v1/orders`)") >= 0);
+    var aud_out: u8[>..] = [];
+    assert(kboot_cli::run_audit(".", true, aud_out));
+    assert(find(aud_out, "\"ok\":true") >= 0);
+
+    // db:migrate & db:status CLI engine E2E
+    let mdir = "/tmp/kboot_cli_mig_test_dir";
+    let mdb = "/tmp/kboot_cli_mig_test.db";
+    let _ = delete_file(mdb);
+    let _ = make_dir(mdir);
+    assert(write_file("/tmp/kboot_cli_mig_test_dir/V001__init.sql", "CREATE TABLE cli_t1 (id INT);"));
+    assert(write_file("/tmp/kboot_cli_mig_test_dir/V002__more.sql", "CREATE TABLE cli_t2 (id INT);"));
+    var mout: u8[>..] = [];
+    assert(kboot_cli::run_db_migrate(mdb, mdir, true, mout) && find(mout[..], "DRY-RUN OK") >= 0);
+    mout.clear();
+    assert(kboot_cli::run_db_migrate(mdb, mdir, false, mout) && find(mout[..], "2 applied") >= 0);
+    mout.clear();
+    assert(kboot_cli::run_db_status(mdb, mout) && find(mout[..], "\"applied_count\":2") >= 0);
+    let _ = delete_file("/tmp/kboot_cli_mig_test_dir/V001__init.sql");
+    let _ = delete_file("/tmp/kboot_cli_mig_test_dir/V002__more.sql");
+    let _ = delete_file(mdb);
+
     print("kboot_cli tests passed");
 }

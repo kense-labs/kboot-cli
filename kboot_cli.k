@@ -2105,3 +2105,250 @@ fn run_dev_manage(action: const u8[:], project_dir: const u8[:], target: const u
     }
     return 2;
 }
+
+// ---------------------------------------------------------------------------
+// Kense OS Workspace Auditor (`kboot audit`) & KAct/KFiK Manifest Exporters
+// ---------------------------------------------------------------------------
+
+fn audit_has_import(text: const u8[:], mod_name: const u8[:]) -> bool {
+    var needle1: u8[>..] = [];
+    format(needle1, "import ", mod_name, ";");
+    var needle2: u8[>..] = [];
+    format(needle2, "import ", mod_name, " ");
+    var pos: i64 = 0;
+    while pos < text.len {
+        let nl = find(text[pos..], "\n");
+        let end = if nl < 0 { text.len } else { pos + nl };
+        let line = trim(text[pos..end]);
+        pos = if nl < 0 { text.len } else { end + 1 };
+        if line.len == 0 || starts_with(line, "//") { continue; }
+        if starts_with(line, needle1[..]) || starts_with(line, needle2[..]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn audit_is_skipped_dir(name: const u8[:]) -> bool {
+    return is_ignored_dir(name) || name == "benchmarks" || name == "docs" || name == "specs" || name == ".github";
+}
+
+// Audit a KBoot / Kense OS repository against Pure-K, zero-vendor, lockfile, and 4-Layer DDD boundaries.
+fn run_audit(root_dir: const u8[:], as_json: bool, out: u8[>..]&) -> bool {
+    let base = if root_dir.len > 0 { root_dir } else { "." };
+    var abs_root: u8[>..] = [];
+    if !resolve_abs_project_dir(base, abs_root) {
+        if as_json {
+            out.append("{\"ok\":false,\"error\":\"invalid root directory\"}\n");
+        } else {
+            out.append("[kboot audit] ERROR: directory not found\n");
+        }
+        return false;
+    }
+
+    var queue: u8[..511][>..<] = [];
+    queue.push(kboot_ddd::clip(abs_root[..], 511));
+    var violations: u8[..255][>..<] = [];
+    var files_scanned: i64 = 0;
+    var k_files_scanned: i64 = 0;
+
+    // Check top-level lockfile discipline
+    var top_kcl: u8[>..] = [];
+    format(top_kcl, abs_root[..], "/k.kcl");
+    if file_exists(top_kcl[..]) {
+        var top_lock: u8[>..] = [];
+        format(top_lock, abs_root[..], "/k.lock");
+        if !file_exists(top_lock[..]) {
+            violations.push(kboot_ddd::clip("missing k.lock beside k.kcl (run `k lock`)", 255));
+        }
+        var kcl_txt: u8[>..] = [];
+        if read_file(top_kcl[..], kcl_txt) {
+            if find(kcl_txt[..], "\"vendor/") >= 0 || find(kcl_txt[..], "./vendor/") >= 0 {
+                violations.push(kboot_ddd::clip("k.kcl references forbidden vendor/ path", 255));
+            }
+        }
+    }
+
+    var qi: i64 = 0;
+    var entries: u8[>..] = [];
+    while qi < queue.len && qi < 512 {
+        let dir = queue[qi][..];
+        qi += 1;
+        entries.clear();
+        if !list_dir(dir, entries) { continue; }
+        var pos: i64 = 0;
+        while pos < entries.len {
+            let nl = find(entries[pos..], "\n");
+            let end = if nl < 0 { entries.len } else { pos + nl };
+            let name = entries[pos..end];
+            pos = if nl < 0 { entries.len } else { end + 1 };
+            if name.len == 0 || name == "." || name == ".." { continue; }
+            var full: u8[>..] = [];
+            format(full, dir, "/", name);
+            let kind = stat_kind(full[..], false);
+            if kind == 3 { continue; } // skip symlinks
+            if kind == 2 {
+                if name == "vendor" {
+                    var msg: u8[>..] = [];
+                    format(msg, "forbidden vendor/ directory: ", full[..]);
+                    violations.push(kboot_ddd::clip(msg[..], 255));
+                    continue;
+                }
+                if !audit_is_skipped_dir(name) && queue.len < 512 {
+                    queue.push(kboot_ddd::clip(full[..], 511));
+                }
+                continue;
+            }
+            files_scanned += 1;
+            let in_src_or_pkg = find(full[..], "/packages/") >= 0 || find(full[..], "/src/") >= 0;
+            if in_src_or_pkg && (ends_with(name, ".c") || ends_with(name, ".h") || ends_with(name, ".cpp")) {
+                var msg: u8[>..] = [];
+                format(msg, "non-pure-K C/C++ source found: ", full[..]);
+                violations.push(kboot_ddd::clip(msg[..], 255));
+                continue;
+            }
+            if name == "k.kcl" {
+                var ktxt: u8[>..] = [];
+                if read_file(full[..], ktxt) &&
+                   (find(ktxt[..], "\"vendor/") >= 0 || find(ktxt[..], "./vendor/") >= 0) {
+                    var msg: u8[>..] = [];
+                    format(msg, "k.kcl contains forbidden vendor/ dependency: ", full[..]);
+                    violations.push(kboot_ddd::clip(msg[..], 255));
+                }
+                continue;
+            }
+            if ends_with(name, ".k") {
+                k_files_scanned += 1;
+                let in_domain = find(full[..], "/domain/") >= 0;
+                let in_app = find(full[..], "/application/") >= 0;
+                if in_domain || in_app {
+                    var src: u8[>..] = [];
+                    if read_file(full[..], src) {
+                        if in_domain {
+                            if audit_has_import(src[..], "kboot_http") ||
+                               audit_has_import(src[..], "kboot_orm") ||
+                               audit_has_import(src[..], "kboot_realtime") ||
+                               audit_has_import(src[..], "net") {
+                                var msg: u8[>..] = [];
+                                format(msg, "DDD domain/ layer imports forbidden I/O module: ", full[..]);
+                                violations.push(kboot_ddd::clip(msg[..], 255));
+                            }
+                        } else if in_app {
+                            if audit_has_import(src[..], "kboot_http") {
+                                var msg: u8[>..] = [];
+                                format(msg, "DDD application/ layer imports forbidden kboot_http: ", full[..]);
+                                violations.push(kboot_ddd::clip(msg[..], 255));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let ok = violations.len == 0;
+    if as_json {
+        out.append("{\"ok\":");
+        out.append(if ok { "true" } else { "false" });
+        out.append(",\"files_scanned\":"); format(out, files_scanned);
+        out.append(",\"k_files_scanned\":"); format(out, k_files_scanned);
+        out.append(",\"violations\":[");
+        for i in violations.len {
+            if i > 0 { out.push(','); }
+            json::format_string(out, violations[i][..]);
+        }
+        out.append("]}\n");
+    } else {
+        if ok {
+            format(out, "[kboot audit] PASS: ", k_files_scanned, " K files scanned (", files_scanned,
+                   " total), 0 violations (Pure-K, zero-vendor, lockfile & 4-Layer DDD clean)\n");
+        } else {
+            format(out, "[kboot audit] FAIL: ", violations.len, " violation(s) found:\n");
+            for i in violations.len {
+                format(out, "  - ", violations[i][..], "\n");
+            }
+        }
+    }
+    return ok;
+}
+
+// Generate a Kense OS `kact.kcl` local_resource snippet for a KBoot service.
+fn gen_kact_snippet(service_name: const u8[:], entry: const u8[:], port: i32, out: u8[>..]&) -> bool {
+    if !kboot_ddd::tenant_id_valid(service_name) || port < 1 || port > 65535 { return false; }
+    let eff_entry = if entry.len > 0 { entry } else { "main.k" };
+    format(out,
+        "local_resource \"", service_name, "\" {\n",
+        "    cmd = \"k build ", eff_entry, " --locked --offline -O2 -o build/", service_name, "\"\n",
+        "    serve_cmd = \"exec ./build/", service_name, " --port ", port, "\"\n",
+        "    readiness_url = \"http://127.0.0.1:", port, "/health\"\n",
+        "    deps = [\"", eff_entry, "\", \"k.kcl\", \"k.lock\"]\n",
+        "    labels = [\"kboot\", \"backend\"]\n",
+        "}\n"
+    );
+    return true;
+}
+
+// Generate a Kense OS `kfik` edge gateway ACL route snippet for a KBoot service.
+fn gen_kfik_acl(service_name: const u8[:], prefix: const u8[:], port: i32, out: u8[>..]&) -> bool {
+    if !kboot_ddd::tenant_id_valid(service_name) || prefix.len == 0 || prefix[0] != '/' || port < 1 || port > 65535 {
+        return false;
+    }
+    format(out,
+        "http_router \"", service_name, "\" {\n",
+        "    rule = \"PathPrefix(`", prefix, "`)\"\n",
+        "    entrypoints = [\"web\"]\n",
+        "    service = \"", service_name, "\"\n",
+        "}\n\n",
+        "http_service \"", service_name, "\" {\n",
+        "    servers = [\"http://127.0.0.1:", port, "\"]\n",
+        "    health_check = \"/health\"\n",
+        "}\n"
+    );
+    return true;
+}
+
+// Run versioned SQL migrations from `migrations_dir` against a SQLite/PostgreSQL DB with SHA-256 drift checks.
+fn run_db_migrate(db_url: const u8[:], migrations_dir: const u8[:], dry_run: bool, out: u8[>..]&) -> bool {
+    if db_url.len == 0 || migrations_dir.len == 0 {
+        out.append("[kboot db:migrate] ERROR: --db and --dir are required\n");
+        return false;
+    }
+    var db, e0 = kboot_orm::db_open_url(db_url);
+    if kboot_ddd::is_err(e0) {
+        format(out, "[kboot db:migrate] ERROR opening DB: ", e0.message[..], "\n");
+        return false;
+    }
+    defer kboot_orm::db_close(db);
+    var applied: i64 = 0; var skipped: i64 = 0;
+    let ok, err = kboot_orm::run_migration_dir(db, migrations_dir, dry_run, applied, skipped, out);
+    if !ok || kboot_ddd::is_err(err) {
+        format(out, "[kboot db:migrate] FAILED: ", err.message[..], "\n");
+        return false;
+    }
+    format(out, "[kboot db:migrate] ", if dry_run { "DRY-RUN OK" } else { "OK" },
+           ": ", applied, if dry_run { " pending, " } else { " applied, " }, skipped, " up-to-date\n");
+    return true;
+}
+
+// Print JSON ledger of applied schema migrations for a database.
+fn run_db_status(db_url: const u8[:], out: u8[>..]&) -> bool {
+    if db_url.len == 0 {
+        out.append("[kboot db:status] ERROR: --db is required\n");
+        return false;
+    }
+    var db, e0 = kboot_orm::db_open_url(db_url);
+    if kboot_ddd::is_err(e0) {
+        format(out, "[kboot db:status] ERROR opening DB: ", e0.message[..], "\n");
+        return false;
+    }
+    defer kboot_orm::db_close(db);
+    let _ = kboot_orm::init_framework_tables(db);
+    var arr: u8[>..] = [];
+    let cnt, err = kboot_orm::list_migrations_json(db, arr);
+    if kboot_ddd::is_err(err) {
+        format(out, "[kboot db:status] FAILED: ", err.message[..], "\n");
+        return false;
+    }
+    format(out, "{\"applied_count\":", cnt, ",\"migrations\":", arr[..], "}\n");
+    return true;
+}
