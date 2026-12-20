@@ -205,5 +205,19 @@ fn main() {
     let _ = delete_file("/tmp/kboot_cli_mig_test_dir/V002__more.sql");
     let _ = delete_file(mdb);
 
+    // P1/P4: db:seal & workspace audit CLI checks
+    var sout: u8[>..] = [];
+    let sdb = "/tmp/kboot_cli_seal_test.db";
+    let _ = delete_file(sdb);
+    assert(kboot_cli::run_db_seal(sdb, "kbill", "ckpt0", sout) && find(sout[..], "\"root_hash\"") >= 0);
+    let _ = delete_file(sdb);
+    let wdir = "/tmp/kboot_ws_audit_test";
+    let _ = make_dir(wdir);
+    let _ = make_dir("/tmp/kboot_ws_audit_test/bad_svc");
+    assert(write_file("/tmp/kboot_ws_audit_test/bad_svc/k.kcl", "dependencies { kboot_ddd = { path = \"vendor/kboot-ddd\" } }\n"));
+    var wout: u8[>..] = [];
+    assert(!kboot_cli::run_workspace_audit(wdir, true, wout) && find(wout[..], "vendor/kboot") >= 0);
+    let _ = delete_file("/tmp/kboot_ws_audit_test/bad_svc/k.kcl");
+
     print("kboot_cli tests passed");
 }

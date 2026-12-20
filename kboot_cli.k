@@ -2352,3 +2352,74 @@ fn run_db_status(db_url: const u8[:], out: u8[>..]&) -> bool {
     format(out, "{\"applied_count\":", cnt, ",\"migrations\":", arr[..], "}\n");
     return true;
 }
+
+// Seal a Receipt Journal checkpoint and output its tamper-evident root SHA-256 JSON manifest.
+fn run_db_seal(db_url: const u8[:], stream: const u8[:], checkpoint_id: const u8[:], out: u8[>..]&) -> bool {
+    if db_url.len == 0 || stream.len == 0 || checkpoint_id.len == 0 {
+        out.append("[kboot db:seal] ERROR: --db, --stream and --checkpoint are required\n");
+        return false;
+    }
+    var db, e0 = kboot_orm::db_open_url(db_url);
+    if kboot_ddd::is_err(e0) { format(out, "[kboot db:seal] ERROR: ", e0.message[..], "\n"); return false; }
+    defer kboot_orm::db_close(db);
+    let _ = kboot_orm::init_journal_tables(db);
+    var cnt: i64 = 0; var root_h: u8[>..] = [];
+    let es = kboot_orm::journal_seal_checkpoint(db, stream, checkpoint_id, cnt, root_h);
+    if kboot_ddd::is_err(es) { format(out, "[kboot db:seal] FAILED: ", es.message[..], "\n"); return false; }
+    out.append("{\"checkpoint_id\":"); json::format_string(out, checkpoint_id);
+    out.append(",\"stream\":"); json::format_string(out, stream);
+    out.append(",\"receipt_count\":"); format(out, cnt);
+    out.append(",\"root_hash\":"); json::format_string(out, root_h[..]);
+    out.append("}\n");
+    return true;
+}
+
+// Audit all child repositories in a multi-repo Kense workspace for banned `vendor/kboot-*` copies.
+fn run_workspace_audit(root_dir: const u8[:], as_json: bool, out: u8[>..]&) -> bool {
+    var abs_root: u8[>..] = [];
+    if !resolve_abs_project_dir(root_dir, abs_root) {
+        out.append("[kboot audit --workspace] ERROR: invalid root directory\n");
+        return false;
+    }
+    var entries: u8[>..] = [];
+    if !list_dir(abs_root[..], entries) { return false; }
+    var scanned: i64 = 0;
+    var violations: u8[..255][>..<] = [];
+    var pos: i64 = 0;
+    while pos < entries.len {
+        let nl = find(entries[pos..], "\n");
+        let end = if nl < 0 { entries.len } else { pos + nl };
+        let name = trim(entries[pos..end]);
+        if name.len > 0 && name[0] != '.' {
+            var kcl_p: u8[>..] = [];
+            format(kcl_p, abs_root[..], "/", name, "/k.kcl");
+            if file_exists(kcl_p[..]) {
+                scanned += 1;
+                var txt: u8[>..] = [];
+                if read_file(kcl_p[..], txt) {
+                    if find(txt[..], "vendor/kboot") >= 0 {
+                        var msg: u8[>..] = [];
+                        format(msg, name, "/k.kcl: banned vendor/kboot dependency copy");
+                        violations.push(kboot_ddd::clip(msg[..], 255));
+                    }
+                }
+            }
+        }
+        if nl < 0 { break; }
+        pos = end + 1;
+    }
+    let ok = violations.len == 0;
+    if as_json {
+        out.append("{\"ok\":"); out.append(if ok { "true" } else { "false" });
+        out.append(",\"repos_scanned\":"); format(out, scanned);
+        out.append(",\"violations\":[");
+        for i in violations.len { if i > 0 { out.push(','); } json::format_string(out, violations[i][..]); }
+        out.append("]}\n");
+    } else if ok {
+        format(out, "[kboot audit --workspace] PASS: ", scanned, " repo(s) scanned, 0 vendor/kboot violations\n");
+    } else {
+        format(out, "[kboot audit --workspace] FAIL: ", violations.len, " violation(s) across ", scanned, " repo(s):\n");
+        for i in violations.len { format(out, "  - ", violations[i][..], "\n"); }
+    }
+    return ok;
+}

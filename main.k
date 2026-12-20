@@ -155,6 +155,9 @@ struct AuditCmd {
 
     @kcli::Flag("json", "Emit machine-readable JSON audit report")
     as_json: bool = false,
+
+    @kcli::Flag("workspace", "Audit all child repos under --dir for banned vendor/kboot copies")
+    workspace: bool = false,
 }
 
 @kcli::Command("export:kact", "Generate a Kense OS kact.kcl service snippet")
@@ -204,6 +207,21 @@ struct DbStatusCmd {
     @kcli::Flag("db", "Database path or URL (sqlite path or postgres://...)")
     @kcli::Required()
     db: u8[..255] = "",
+}
+
+@kcli::Command("db:seal", "Seal a Receipt Journal checkpoint and print its SHA-256 root manifest")
+struct DbSealCmd {
+    @kcli::Flag("db", "Database path or URL")
+    @kcli::Required()
+    db: u8[..255] = "",
+
+    @kcli::Flag("stream", "Receipt journal stream name")
+    @kcli::Required()
+    stream: u8[..63] = "",
+
+    @kcli::Flag("checkpoint", "Checkpoint identifier")
+    @kcli::Required()
+    checkpoint: u8[..63] = "",
 }
 
 fn handle_dev(app: const kcli::AppSpec&, inv: kcli::Invocation&) -> i32 {
@@ -287,6 +305,7 @@ fn main() {
     let c_ekfik    = kcli::register_command<ExportKfikCmd>(app);
     let c_dbmig    = kcli::register_command<DbMigrateCmd>(app);
     let c_dbstat   = kcli::register_command<DbStatusCmd>(app);
+    let c_dbseal   = kcli::register_command<DbSealCmd>(app);
 
     let argv = args();
     var ctx = kcli::Context { .. };
@@ -397,7 +416,11 @@ fn main() {
             var cli = AuditCmd { .. };
             if !kcli::bind_struct(a, inv, cli) { out_rc = 2; }
             else {
-                let ok = kboot_cli::run_audit(cli.dir[..], cli.as_json, out);
+                let ok = if cli.workspace {
+                    kboot_cli::run_workspace_audit(cli.dir[..], cli.as_json, out)
+                } else {
+                    kboot_cli::run_audit(cli.dir[..], cli.as_json, out)
+                };
                 write_stdout(out[..]);
                 out_rc = if ok { 0 } else { 1 };
             }
@@ -432,6 +455,14 @@ fn main() {
             if !kcli::bind_struct(a, inv, cli) { out_rc = 2; }
             else {
                 let ok = kboot_cli::run_db_status(cli.db[..], out);
+                write_stdout(out[..]);
+                out_rc = if ok { 0 } else { 1 };
+            }
+        } else if inv.command == c_dbseal {
+            var cli = DbSealCmd { .. };
+            if !kcli::bind_struct(a, inv, cli) { out_rc = 2; }
+            else {
+                let ok = kboot_cli::run_db_seal(cli.db[..], cli.stream[..], cli.checkpoint[..], out);
                 write_stdout(out[..]);
                 out_rc = if ok { 0 } else { 1 };
             }
