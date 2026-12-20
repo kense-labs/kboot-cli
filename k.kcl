@@ -10,7 +10,7 @@ dependencies {
     kboot_ddd = { git = "kense-labs/kboot-ddd" ref = "main" }
     kboot_config = { git = "kense-labs/kboot-config" ref = "main" }
     kboot_orm = { git = "kense-labs/kboot-orm" ref = "main" }
-    kcli = { path = "../../../kcli" }
+    kcli = { git = "kense-labs/kcli" ref = "main" }
 }
 dev_dependencies {}
 build { entry = "kboot_cli.k" output = "build" }
