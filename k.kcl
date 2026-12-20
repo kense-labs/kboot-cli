@@ -7,9 +7,9 @@ package {
 }
 toolchain { version = ">=0.8.3" }
 dependencies {
-    kboot_ddd = { path = "../kboot-ddd" }
-    kboot_config = { path = "../kboot-config" }
-    kboot_orm = { path = "../kboot-orm" }
+    kboot_ddd = { git = "kense-labs/kboot-ddd" ref = "main" }
+    kboot_config = { git = "kense-labs/kboot-config" ref = "main" }
+    kboot_orm = { git = "kense-labs/kboot-orm" ref = "main" }
     kcli = { path = "../../../kcli" }
 }
 dev_dependencies {}
