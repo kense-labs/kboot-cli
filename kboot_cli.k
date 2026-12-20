@@ -11,6 +11,17 @@ import kboot_ddd;
 import kboot_config;
 import kboot_orm;
 
+struct CliSocket {
+    fd: i64 = -1,
+}
+
+fn dispose(s: CliSocket&) {
+    if s.fd > 0 {
+        net::close(s.fd);
+        s.fd = -1;
+    }
+}
+
 fn render_help(out: u8[>..]&) {
     out.append("""
         KBoot CLI (100% Pure-K Enterprise DDD Framework)
@@ -219,12 +230,11 @@ fn gen_workflow_code(name: const u8[:], out: u8[>..]&) {
 }
 
 fn run_doctor(out: u8[>..]&) -> bool {
-    var db, err = kboot_orm::db_open_sqlite(":memory:");
-    if kboot_ddd::is_err(err) {
-        format(out, "[FAIL] sqlite3 driver: ", err.message[..], "\n");
+    using var db = kboot_orm::db_open_using(":memory:");
+    if db.handle == 0 {
+        out.append("[FAIL] sqlite3 driver: failed opening in-memory database\n");
         return false;
     }
-    defer kboot_orm::db_close(db);
     let e2 = kboot_orm::init_framework_tables(db);
     if kboot_ddd::is_err(e2) {
         format(out, "[FAIL] framework tables: ", e2.message[..], "\n");
@@ -292,8 +302,8 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
         "    let _ = cfg.load_dotenv_file(\".env\", false);\n",
         "    var app = kboot::configure(\"", app_name, "\", \"0.1.0\");\n",
         "    let _ = app.apply_config(cfg);\n",
-        "    var db, _ = kboot_orm::db_open_sqlite(app.db_path[..]);\n",
-        "    defer kboot_orm::db_close(db);\n",
+        "    using var db = kboot_orm::db_open_using(app.db_path[..]);\n",
+        "    if db.handle == 0 { exit(1); }\n",
         "    let _ = kboot::bootstrap_app(db);\n",
         "    var ctx = AppCtx { db: db };\n",
         "    var rl = kboot_http::RateLimiter { .. };\n",
@@ -1578,8 +1588,8 @@ fn extract_content_length(head: const u8[:]) -> i64 {
 
 // Forward one client HTTP/1.1 connection to a live worker via Round-Robin with failover.
 fn proxy_serve_client(client_sock: i64, svc: const DevServiceSpec&, rr_cursor: i64&) {
-    defer net::close(client_sock);
-    let _ = net::set_timeout(client_sock, 1500, 1500);
+    using var cs = CliSocket { fd: client_sock };
+    let _ = net::set_timeout(cs.fd, 1500, 1500);
 
     let t0 = kboot_ddd::now_ms();
     var raw: u8[>..] = [];
@@ -1684,11 +1694,10 @@ fn proxy_serve_client(client_sock: i64, svc: const DevServiceSpec&, rr_cursor: i
 
     for attempt in np {
         let port = svc.port + (((start_idx + attempt) % np) as! i32);
-        let up = net::connect_tcp(host, port, 500);
-        if up <= 0 { continue; }
-        defer net::close(up);
-        let _ = net::set_timeout(up, 5000, 5000);
-        if !net::write_all(up, fwd[..]) {
+        using var us = CliSocket { fd: net::connect_tcp(host, port, 500) };
+        if us.fd <= 0 { continue; }
+        let _ = net::set_timeout(us.fd, 5000, 5000);
+        if !net::write_all(us.fd, fwd[..]) {
             if non_idemp { break; }
             continue;
         }
@@ -1696,7 +1705,7 @@ fn proxy_serve_client(client_sock: i64, svc: const DevServiceSpec&, rr_cursor: i
         var got_bytes: i64 = 0;
         loop {
             chunk.clear();
-            let n = net::read(up, chunk, 16384);
+            let n = net::read(us.fd, chunk, 16384);
             if n <= 0 { break; }
             got_bytes += n;
             if !net::write_all(client_sock, chunk[..]) { break; }
@@ -2313,12 +2322,11 @@ fn run_db_migrate(db_url: const u8[:], migrations_dir: const u8[:], dry_run: boo
         out.append("[kboot db:migrate] ERROR: --db and --dir are required\n");
         return false;
     }
-    var db, e0 = kboot_orm::db_open_url(db_url);
-    if kboot_ddd::is_err(e0) {
-        format(out, "[kboot db:migrate] ERROR opening DB: ", e0.message[..], "\n");
+    using var db = kboot_orm::db_open_using(db_url);
+    if db.handle == 0 {
+        out.append("[kboot db:migrate] ERROR opening DB\n");
         return false;
     }
-    defer kboot_orm::db_close(db);
     var applied: i64 = 0; var skipped: i64 = 0;
     let ok, err = kboot_orm::run_migration_dir(db, migrations_dir, dry_run, applied, skipped, out);
     if !ok || kboot_ddd::is_err(err) {
@@ -2336,12 +2344,11 @@ fn run_db_status(db_url: const u8[:], out: u8[>..]&) -> bool {
         out.append("[kboot db:status] ERROR: --db is required\n");
         return false;
     }
-    var db, e0 = kboot_orm::db_open_url(db_url);
-    if kboot_ddd::is_err(e0) {
-        format(out, "[kboot db:status] ERROR opening DB: ", e0.message[..], "\n");
+    using var db = kboot_orm::db_open_using(db_url);
+    if db.handle == 0 {
+        out.append("[kboot db:status] ERROR opening DB\n");
         return false;
     }
-    defer kboot_orm::db_close(db);
     let _ = kboot_orm::init_framework_tables(db);
     var arr: u8[>..] = [];
     let cnt, err = kboot_orm::list_migrations_json(db, arr);
@@ -2359,9 +2366,8 @@ fn run_db_seal(db_url: const u8[:], stream: const u8[:], checkpoint_id: const u8
         out.append("[kboot db:seal] ERROR: --db, --stream and --checkpoint are required\n");
         return false;
     }
-    var db, e0 = kboot_orm::db_open_url(db_url);
-    if kboot_ddd::is_err(e0) { format(out, "[kboot db:seal] ERROR: ", e0.message[..], "\n"); return false; }
-    defer kboot_orm::db_close(db);
+    using var db = kboot_orm::db_open_using(db_url);
+    if db.handle == 0 { out.append("[kboot db:seal] ERROR opening DB\n"); return false; }
     let _ = kboot_orm::init_journal_tables(db);
     var cnt: i64 = 0; var root_h: u8[>..] = [];
     let es = kboot_orm::journal_seal_checkpoint(db, stream, checkpoint_id, cnt, root_h);
