@@ -1,6 +1,6 @@
 KLOCK	1
 project	kboot_cli	.	0.6.0	2c645758b94b80c45248cd9504c1dc929786aad56da4e4c1862425ce28744442
-git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	fe2ff62c7a323565c151759e6329b69d80c2b243	c25d413e0a9925179dcaa88ddff867bee776759044ec491273d1b34db8348c96	main
+git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	1e6b6262c1f3655a922091cac63b0de0d5532988	a362774269b9395a52e8be21e8f81c2a2c83f6a345a6e21cc7ee58e3797c0dc2	main
 git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	a8db7ea0728dd053792e408b3f59c4c78b93aca7	ea67855a400a8b8bd2a81386e177073e144cbf9833be355a960062661a428c45	main
 git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	8aaf916003a99559fe53a3f43a70bd861ed2fac0	10a8f6398f44e0415d8f11eca483900d502ba36f6a960fc4417130ab05de0c68	main
 git	kcli	https://github.com/kense-labs/kcli	1.0.0	d6cab72b2f38af7b4a11cbb1b8cb967410cd448a	6d8274daedd2c704ef150d3edc21f5a4644271b2977234ba2f9d76846491c79b	main
@@ -9,4 +9,4 @@ edge	0	2	run	main
 edge	0	3	run	main
 edge	0	4	run	main
 edge	3	1	run	main
-checksum	1ec4226aef8d5d660d5b26bf6fa8cc6739d9b4c5a96af5ea58913c8e2d5626a0
+checksum	e3bc1b8f2998718318caea2a921a45731004e29c02e03da61de1d09c2937b31b

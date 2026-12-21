@@ -14,7 +14,16 @@ fn main() {
     var ctrl: u8[>..] = [];
     kboot_cli::gen_controller_code("workspaces_ctrl", "/v1/workspaces", ctrl);
     assert(find(ctrl, "@kboot_http::Get(\"/v1/workspaces\")") >= 0);
+    assert(find(ctrl, "dispatch_command<") >= 0 && find(ctrl, "dispatch_query<") >= 0);
+    assert(find(ctrl, "ctx.db") < 0);
     assert(find(ctrl, "resp.json(200") >= 0 && find(ctrl, "resp.json_struct(201") >= 0);
+
+    var cmd_gen: u8[>..] = [];
+    kboot_cli::gen_command_code("CreateOrder", cmd_gen);
+    assert(find(cmd_gen, "@CommandHandler(\"CreateOrder\")") >= 0 && find(cmd_gen, "using var tx = kboot_orm::tx_guard_begin(ctx.db)") >= 0);
+    var qry_gen: u8[>..] = [];
+    kboot_cli::gen_query_code("ListOrders", qry_gen);
+    assert(find(qry_gen, "@QueryHandler(\"ListOrders\")") >= 0);
 
     var wf_gen: u8[>..] = [];
     kboot_cli::gen_workflow_code("onboard_wf", wf_gen);

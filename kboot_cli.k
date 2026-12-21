@@ -344,6 +344,30 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
     gen_controller_code("workspaces_controller", "/v1/workspaces", ctrl_code);
     if !write_file(str(dir, "/interfaces/workspaces_controller.k"), ctrl_code[..]) { return false; }
 
+    var cqrs_code: u8[>..] = [];
+    format(cqrs_code,
+        "// Application Layer — CQRS Command & Query Handlers (owns transactions & persistence)\n",
+        "import std;\n",
+        "import kboot_ddd;\n",
+        "import kboot_orm;\n",
+        "import interfaces.workspaces_controller;\n\n",
+        "@kboot_ddd::CommandHandler(\"Createworkspaces_controller\")\n",
+        "async fn kboot_commands::execute<Ctx>(ctx: const Ctx&, cmd: workspaces_controller::Createworkspaces_controllerCmd) -> workspaces_controller::Createworkspaces_controllerCmd, kboot_ddd::DomainError {\n",
+        "    using var tx = kboot_orm::tx_guard_begin(ctx.db);\n",
+        "    if !tx.active { return cmd, kboot_ddd::err_infra(\"tx_begin\", \"failed starting tx\"); }\n",
+        "    let cerr = kboot_orm::tx_guard_commit(tx);\n",
+        "    if !cerr.is_ok() { return cmd, cerr; }\n",
+        "    return cmd, kboot_ddd::ok_err();\n",
+        "}\n\n",
+        "@kboot_ddd::QueryHandler(\"Listworkspaces_controller\")\n",
+        "async fn kboot_queries::ask<Ctx>(ctx: const Ctx&, q: workspaces_controller::Listworkspaces_controllerQuery) -> u8[>..], kboot_ddd::DomainError {\n",
+        "    let _ = ctx; let _ = q;\n",
+        "    var out: u8[>..] = [];\n",
+        "    out.append(\"{\\\"data\\\":[]}\");\n",
+        "    return out, kboot_ddd::ok_err();\n",
+        "}\n");
+    if !write_file(str(dir, "/application/workspaces_cqrs.k"), cqrs_code[..]) { return false; }
+
     var main_code: u8[>..] = [];
     format(main_code,
         "// ", app_name, " — KBoot Declarative Decorator Application Entry Point\n",
@@ -352,6 +376,7 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
         "import kboot_config;\n",
         "import kboot_http;\n",
         "import kboot_orm;\n",
+        "import application.workspaces_cqrs;\n",
         "import interfaces.workspaces_controller;\n\n",
         "struct AppCtx { db: kboot_orm::Db }\n\n",
         "@kboot_http::AuthGuard\n",
