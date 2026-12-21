@@ -49,14 +49,14 @@ fn render_help(out: u8[>..]&) {
           dev:install-kpm [--prefix DIR]     Build/install kpm supervisor (local sibling or release)
           new <app_name>                     Scaffold a new KBoot DDD project (with kboot.dev.kcl)
           make:aggregate <context> <Name>    Generate a DDD Aggregate Root + Domain Events
-          make:command <Name>                Generate a CQRS @Command + @CommandHandler (write side)
-          make:query <Name>                  Generate a CQRS @Query + @QueryHandler (read side)
+          make:command <domain.action>       Generate a CQRS @Command + @CommandHandler (write side)
+          make:query <domain.action>         Generate a CQRS @Query + @QueryHandler (read side)
           make:model <Name> <table>          Generate an ORM @Table model in kboot_models
-          make:controller <Name>             Generate a thin CQRS HTTP Controller in kboot_routes
-          make:listener <event> <Name>       Generate an async DDD @EventListener in kboot_listeners
+          make:controller <name>             Generate a thin CQRS HTTP Controller in kboot_routes
+          make:listener <event> <fn_name>    Generate an async DDD @EventListener in kboot_listeners
           make:migration <version> <name>    Generate a versioned SQL migration module
-          make:job <queue> <Name>            Generate a durable @Job worker module
-          make:workflow <Name>               Generate a durable checkpointed @WorkflowDef module
+          make:job <queue> <fn_name>         Generate a durable @Job worker module
+          make:workflow <domain.flow>        Generate a durable checkpointed @WorkflowDef module
           doctor                             Check KBoot, K compiler & kpm readiness
           version                            Print KBoot CLI version
           help                               Show this help
@@ -118,48 +118,123 @@ fn gen_aggregate_code(context: const u8[:], name: const u8[:], out: u8[>..]&) {
         "}\n");
 }
 
+checkfree fn cli_is_valid_logical_name(s: const u8[:]) -> bool {
+    guard s.len > 0 && s.len <= 95 else { return false; }
+    let c0 = s[0];
+    guard (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_' else { return false; }
+    for i in 0..s.len {
+        let c = s[i];
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn cli_to_snake(s: const u8[:], out: u8[>..]&) {
+    out.clear();
+    for i in 0..s.len {
+        let c = s[i];
+        if c >= 'A' && c <= 'Z' {
+            if i > 0 && out.len > 0 && out[out.len - 1] != '_' {
+                let prev = s[i - 1];
+                if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') {
+                    out.push('_');
+                }
+            }
+            out.push(c + 32);
+        } else if c == '.' || c == '-' {
+            if out.len > 0 && out[out.len - 1] != '_' { out.push('_'); }
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+fn cli_to_dotted_lower(s: const u8[:], out: u8[>..]&) {
+    out.clear();
+    for i in 0..s.len {
+        let c = s[i];
+        if c >= 'A' && c <= 'Z' {
+            if i > 0 && out.len > 0 && out[out.len - 1] != '_' && out[out.len - 1] != '.' && out[out.len - 1] != '-' {
+                let prev = s[i - 1];
+                if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') {
+                    out.push('_');
+                }
+            }
+            out.push(c + 32);
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+fn cli_to_pascal(s: const u8[:], out: u8[>..]&) {
+    out.clear();
+    var cap_next = true;
+    for i in 0..s.len {
+        let c = s[i];
+        if c == '_' || c == '.' || c == '-' {
+            cap_next = true;
+        } else if cap_next {
+            out.push(if c >= 'a' && c <= 'z' { c - 32 } else { c });
+            cap_next = false;
+        } else {
+            out.push(c);
+        }
+    }
+}
+
 fn gen_command_code(name: const u8[:], out: u8[>..]&) {
-    if !cli_is_valid_ident(name) { return; }
+    if !cli_is_valid_logical_name(name) { return; }
+    var logical: u8[>..] = [];
+    cli_to_dotted_lower(name, logical);
+    var pascal: u8[>..] = [];
+    cli_to_pascal(name, pascal);
     format(out,
-        "// CQRS Write Side: ", name, "Command + @CommandHandler (Application Layer)\n",
+        "// CQRS Write Side: ", pascal[..], "Cmd + @CommandHandler(\"", logical[..], "\") (Application Layer)\n",
         "import std;\n",
         "import kboot.prelude;\n",
         "import kboot_ddd;\n",
         "import kboot_orm;\n\n",
-        "@Command(\"", name, "\")\n",
-        "struct ", name, "Cmd {\n",
+        "@Command(\"", logical[..], "\")\n",
+        "struct ", pascal[..], "Cmd {\n",
         "    @Required\n",
         "    title: u8[..127] = \"\",\n",
         "}\n\n",
-        "struct ", name, "Result {\n",
+        "struct ", pascal[..], "Result {\n",
         "    id: u8[..63] = \"\",\n",
         "    title: u8[..127] = \"\",\n",
         "}\n\n",
-        "@CommandHandler(\"", name, "\")\n",
-        "async fn kboot_commands::execute<Ctx>(ctx: const Ctx&, cmd: ", name, "Cmd) -> ", name, "Result, DomainError {\n",
+        "@CommandHandler(\"", logical[..], "\")\n",
+        "async fn kboot_commands::execute<Ctx>(ctx: const Ctx&, cmd: ", pascal[..], "Cmd) -> ", pascal[..], "Result, DomainError {\n",
         "    using var tx = kboot_orm::tx_guard_begin(ctx.db);\n",
-        "    if !tx.active { return ", name, "Result { .. }, kboot_ddd::err_infra(\"tx_begin\", \"failed starting tx\"); }\n",
+        "    if !tx.active { return ", pascal[..], "Result { .. }, kboot_ddd::err_infra(\"tx_begin\", \"failed starting tx\"); }\n",
         "    let eid = kboot_ddd::entity_id_new(\"ent\");\n",
         "    let cerr = kboot_orm::tx_guard_commit(tx);\n",
-        "    if !cerr.is_ok() { return ", name, "Result { .. }, cerr; }\n",
-        "    return ", name, "Result { id: eid.raw, title: cmd.title }, kboot_ddd::ok_err();\n",
+        "    if !cerr.is_ok() { return ", pascal[..], "Result { .. }, cerr; }\n",
+        "    return ", pascal[..], "Result { id: eid.raw, title: cmd.title }, kboot_ddd::ok_err();\n",
         "}\n");
 }
 
 fn gen_query_code(name: const u8[:], out: u8[>..]&) {
-    if !cli_is_valid_ident(name) { return; }
+    if !cli_is_valid_logical_name(name) { return; }
+    var logical: u8[>..] = [];
+    cli_to_dotted_lower(name, logical);
+    var pascal: u8[>..] = [];
+    cli_to_pascal(name, pascal);
     format(out,
-        "// CQRS Read Side: ", name, "Query + @QueryHandler (Application Layer)\n",
+        "// CQRS Read Side: ", pascal[..], "Query + @QueryHandler(\"", logical[..], "\") (Application Layer)\n",
         "import std;\n",
         "import kboot.prelude;\n",
         "import kboot_ddd;\n\n",
-        "@Query(\"", name, "\")\n",
-        "struct ", name, "Query {\n",
+        "@Query(\"", logical[..], "\")\n",
+        "struct ", pascal[..], "Query {\n",
         "    page: i64 = 1,\n",
         "    per_page: i64 = 20,\n",
         "}\n\n",
-        "@QueryHandler(\"", name, "\")\n",
-        "async fn kboot_queries::ask<Ctx>(ctx: const Ctx&, q: ", name, "Query) -> u8[>..], DomainError {\n",
+        "@QueryHandler(\"", logical[..], "\")\n",
+        "async fn kboot_queries::ask<Ctx>(ctx: const Ctx&, q: ", pascal[..], "Query) -> u8[>..], DomainError {\n",
         "    let _ = ctx; let _ = q;\n",
         "    var out: u8[>..] = [];\n",
         "    out.append(\"{\\\"data\\\":[]}\");\n",
@@ -169,26 +244,30 @@ fn gen_query_code(name: const u8[:], out: u8[>..]&) {
 
 fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..]&) {
     if !cli_is_valid_ident(name) || !cli_is_safe_str_arg(route_prefix) || route_prefix[0] != '/' { return; }
+    var ns: u8[>..] = [];
+    cli_to_snake(name, ns);
+    var pascal: u8[>..] = [];
+    cli_to_pascal(name, pascal);
     format(out,
-        "// Thin CQRS HTTP Controller: ", name, " (Interface Layer — zero DB/ORM access!)\n",
-        "namespace ", name, ";\n\n",
+        "// Thin CQRS HTTP Controller: ", pascal[..], " (Interface Layer — zero DB/ORM access!)\n",
+        "namespace ", ns[..], ";\n\n",
         "import std;\n",
         "import kboot_ddd;\n",
         "import kboot_http;\n",
         "import kboot_validation;\n\n",
-        "@kboot_ddd::Command(\"Create", name, "\")\n",
-        "struct Create", name, "Cmd {\n",
+        "@kboot_ddd::Command(\"", ns[..], ".create\")\n",
+        "struct Create", pascal[..], "Cmd {\n",
         "    @kboot_validation::Required\n",
         "    title: u8[..127] = \"\",\n",
         "}\n\n",
-        "@kboot_ddd::Query(\"List", name, "\")\n",
-        "struct List", name, "Query {\n",
+        "@kboot_ddd::Query(\"", ns[..], ".list\")\n",
+        "struct List", pascal[..], "Query {\n",
         "    page: i64 = 1,\n",
         "}\n\n",
         "@kboot_http::Get(\"", route_prefix, "\")\n",
-        "@kboot_http::OpenApi(\"List ", name, "\", \"", name, "\")\n",
-        "async fn kboot_routes::list_", name, "<Ctx>(ctx: const Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
-        "    let q = List", name, "Query { page: req.query_int(\"page\", 1) };\n",
+        "@kboot_http::OpenApi(\"List ", pascal[..], "\", \"", pascal[..], "\")\n",
+        "async fn kboot_routes::list_", ns[..], "<Ctx>(ctx: const Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
+        "    let q = List", pascal[..], "Query { page: req.query_int(\"page\", 1) };\n",
         "    let body, err = await kboot_ddd::dispatch_query<u8[>..]>(ctx, q);\n",
         "    if !err.is_ok() { let _ = resp.error(err); return; }\n",
         "    let _ = resp.json(200, body[..]);\n",
@@ -196,11 +275,11 @@ fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..
         "@kboot_http::Post(\"", route_prefix, "\")\n",
         "@kboot_http::RequireRole(\"member\")\n",
         "@kboot_http::Throttle(60, 60000)\n",
-        "@kboot_http::OpenApi(\"Create ", name, "\", \"", name, "\")\n",
-        "async fn kboot_routes::create_", name, "<Ctx>(ctx: const Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
-        "    var cmd = Create", name, "Cmd { .. };\n",
+        "@kboot_http::OpenApi(\"Create ", pascal[..], "\", \"", pascal[..], "\")\n",
+        "async fn kboot_routes::create_", ns[..], "<Ctx>(ctx: const Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
+        "    var cmd = Create", pascal[..], "Cmd { .. };\n",
         "    if !kboot_http::bind_and_validate(req, resp, cmd) { return; }\n",
-        "    let res, err = await kboot_ddd::dispatch_command<Create", name, "Cmd>(ctx, cmd);\n",
+        "    let res, err = await kboot_ddd::dispatch_command<Create", pascal[..], "Cmd>(ctx, cmd);\n",
         "    if !err.is_ok() { let _ = resp.error(err); return; }\n",
         "    let _ = resp.json_struct(201, res);\n",
         "}\n");
@@ -208,11 +287,15 @@ fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..
 
 fn gen_model_code(name: const u8[:], table: const u8[:], out: u8[>..]&) {
     if !cli_is_valid_ident(name) || !cli_is_valid_ident(table) { return; }
+    var pascal: u8[>..] = [];
+    cli_to_pascal(name, pascal);
+    var tbl: u8[>..] = [];
+    cli_to_snake(table, tbl);
     format(out,
-        "// Declarative ORM Model: ", name, " (auto-migrated via namespace kboot_models)\n",
+        "// Declarative ORM Model: ", pascal[..], " (auto-migrated via namespace kboot_models)\n",
         "import kboot.prelude;\n\n",
-        "@Table(\"", table, "\")\n",
-        "struct kboot_models::", name, " {\n",
+        "@Table(\"", tbl[..], "\")\n",
+        "struct kboot_models::", pascal[..], " {\n",
         "    @PrimaryKey @Column(\"id\", \"TEXT\", false)\n",
         "    id: u8[..63] = \"\",\n\n",
         "    @Column(\"name\", \"TEXT\", false)\n",
@@ -224,24 +307,30 @@ fn gen_model_code(name: const u8[:], table: const u8[:], out: u8[>..]&) {
 
 fn gen_listener_code(event_name: const u8[:], name: const u8[:], out: u8[>..]&) {
     if !cli_is_safe_str_arg(event_name) || !cli_is_valid_ident(name) { return; }
+    var ev: u8[>..] = [];
+    cli_to_dotted_lower(event_name, ev);
+    var fn_name: u8[>..] = [];
+    cli_to_snake(name, fn_name);
     format(out,
-        "// Declarative DDD Event Listener: ", name, " (auto-discovered via namespace kboot_listeners)\n",
+        "// Declarative DDD Event Listener: ", fn_name[..], " (auto-discovered via namespace kboot_listeners)\n",
         "import kboot.prelude;\n",
         "import kboot_ddd;\n\n",
-        "@EventListener(\"", event_name, "\")\n",
-        "async fn kboot_listeners::", name, "<Ctx>(ctx: const Ctx&, rec: kboot_ddd::DomainEventRecord, payload_json: const u8[:]) {\n",
+        "@EventListener(\"", ev[..], "\")\n",
+        "async fn kboot_listeners::", fn_name[..], "<Ctx>(ctx: const Ctx&, rec: kboot_ddd::DomainEventRecord, payload_json: const u8[:]) {\n",
         "    let _ = ctx; let _ = rec; let _ = payload_json;\n",
         "}\n");
 }
 
 fn gen_migration_code(version: const u8[:], name: const u8[:], out: u8[>..]&) {
     if !cli_is_valid_version_id(version) || !cli_is_valid_ident(name) { return; }
+    var fn_name: u8[>..] = [];
+    cli_to_snake(name, fn_name);
     format(out,
-        "// KBoot Migration ", version, ": ", name, "\n",
+        "// KBoot Migration ", version, ": ", fn_name[..], "\n",
         "import kboot_orm;\n",
         "import kboot_ddd;\n\n",
         "fn migrate_", version, "(db: const kboot_orm::Db&) -> bool, kboot_ddd::DomainError {\n",
-        "    return kboot_orm::run_migration(db, \"", version, "\", \"", name, "\", \"\"\"\n",
+        "    return kboot_orm::run_migration(db, \"", version, "\", \"", fn_name[..], "\", \"\"\"\n",
         "        -- Write SQL DDL here\n",
         "        \"\"\");\n",
         "}\n");
@@ -249,29 +338,37 @@ fn gen_migration_code(version: const u8[:], name: const u8[:], out: u8[>..]&) {
 
 fn gen_job_code(queue: const u8[:], name: const u8[:], out: u8[>..]&) {
     if !cli_is_safe_str_arg(queue) || !cli_is_valid_ident(name) { return; }
+    var q: u8[>..] = [];
+    cli_to_dotted_lower(queue, q);
+    var fn_name: u8[>..] = [];
+    cli_to_snake(name, fn_name);
     format(out,
-        "// KBoot Durable Job: ", name, " (auto-discovered via namespace kboot_jobs)\n",
+        "// KBoot Durable Job: ", fn_name[..], " (auto-discovered via namespace kboot_jobs)\n",
         "import std;\n",
         "import kboot_ddd;\n",
         "import kboot_orm;\n",
         "import kboot_queue;\n\n",
-        "@kboot_queue::Job(\"", queue, "\", 3)\n",
-        "async fn kboot_jobs::", name, "<Ctx>(db: kboot_orm::Db, ctx: const Ctx&, job_id: const u8[:], payload: const u8[:]) -> bool {\n",
+        "@kboot_queue::Job(\"", q[..], "\", 3)\n",
+        "async fn kboot_jobs::", fn_name[..], "<Ctx>(db: kboot_orm::Db, ctx: const Ctx&, job_id: const u8[:], payload: const u8[:]) -> bool {\n",
         "    let _ = db; let _ = ctx; let _ = job_id;\n",
         "    return payload.len > 0;\n",
         "}\n");
 }
 
 fn gen_workflow_code(name: const u8[:], out: u8[>..]&) {
-    if !cli_is_valid_ident(name) { return; }
+    if !cli_is_valid_logical_name(name) { return; }
+    var wf_id: u8[>..] = [];
+    cli_to_dotted_lower(name, wf_id);
+    var fn_name: u8[>..] = [];
+    cli_to_snake(name, fn_name);
     format(out,
-        "// KBoot Durable Workflow: ", name, " (auto-discovered via namespace kboot_workflows)\n",
+        "// KBoot Durable Workflow: ", wf_id[..], " (auto-discovered via namespace kboot_workflows)\n",
         "import std;\n",
         "import kboot_ddd;\n",
         "import kboot_orm;\n",
         "import kboot_workflow;\n\n",
-        "@kboot_workflow::WorkflowDef(\"", name, "\", 1)\n",
-        "async fn kboot_workflows::", name, "<Ctx>(db: kboot_orm::Db, ctx: const Ctx&, workflow_id: const u8[:]) -> bool {\n",
+        "@kboot_workflow::WorkflowDef(\"", wf_id[..], "\", 1)\n",
+        "async fn kboot_workflows::", fn_name[..], "<Ctx>(db: kboot_orm::Db, ctx: const Ctx&, workflow_id: const u8[:]) -> bool {\n",
         "    let _ = ctx;\n",
         "    let wf = kboot_workflow::wf_handle(db, workflow_id);\n",
         "    var step1_out: u8[>..] = [];\n",
@@ -344,8 +441,8 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
     if !write_file(str(dir, "/domain/workspace.k"), agg_code[..]) { return false; }
 
     var ctrl_code: u8[>..] = [];
-    gen_controller_code("workspaces_controller", "/v1/workspaces", ctrl_code);
-    if !write_file(str(dir, "/interfaces/workspaces_controller.k"), ctrl_code[..]) { return false; }
+    gen_controller_code("workspaces", "/v1/workspaces", ctrl_code);
+    if !write_file(str(dir, "/interfaces/workspaces.k"), ctrl_code[..]) { return false; }
 
     var cqrs_code: u8[>..] = [];
     format(cqrs_code,
@@ -353,17 +450,17 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
         "import std;\n",
         "import kboot_ddd;\n",
         "import kboot_orm;\n",
-        "import interfaces.workspaces_controller;\n\n",
-        "@kboot_ddd::CommandHandler(\"Createworkspaces_controller\")\n",
-        "async fn kboot_commands::execute<Ctx>(ctx: const Ctx&, cmd: workspaces_controller::Createworkspaces_controllerCmd) -> workspaces_controller::Createworkspaces_controllerCmd, kboot_ddd::DomainError {\n",
+        "import interfaces.workspaces;\n\n",
+        "@kboot_ddd::CommandHandler(\"workspaces.create\")\n",
+        "async fn kboot_commands::execute<Ctx>(ctx: const Ctx&, cmd: workspaces::CreateWorkspacesCmd) -> workspaces::CreateWorkspacesCmd, kboot_ddd::DomainError {\n",
         "    using var tx = kboot_orm::tx_guard_begin(ctx.db);\n",
         "    if !tx.active { return cmd, kboot_ddd::err_infra(\"tx_begin\", \"failed starting tx\"); }\n",
         "    let cerr = kboot_orm::tx_guard_commit(tx);\n",
         "    if !cerr.is_ok() { return cmd, cerr; }\n",
         "    return cmd, kboot_ddd::ok_err();\n",
         "}\n\n",
-        "@kboot_ddd::QueryHandler(\"Listworkspaces_controller\")\n",
-        "async fn kboot_queries::ask<Ctx>(ctx: const Ctx&, q: workspaces_controller::Listworkspaces_controllerQuery) -> u8[>..], kboot_ddd::DomainError {\n",
+        "@kboot_ddd::QueryHandler(\"workspaces.list\")\n",
+        "async fn kboot_queries::ask<Ctx>(ctx: const Ctx&, q: workspaces::ListWorkspacesQuery) -> u8[>..], kboot_ddd::DomainError {\n",
         "    let _ = ctx; let _ = q;\n",
         "    var out: u8[>..] = [];\n",
         "    out.append(\"{\\\"data\\\":[]}\");\n",
@@ -380,7 +477,7 @@ fn scaffold_project(dir: const u8[:], app_name: const u8[:], out: u8[>..]&) -> b
         "import kboot_http;\n",
         "import kboot_orm;\n",
         "import application.workspaces_cqrs;\n",
-        "import interfaces.workspaces_controller;\n\n",
+        "import interfaces.workspaces;\n\n",
         "struct AppCtx { db: kboot_orm::Db }\n\n",
         "@kboot_http::AuthGuard\n",
         "async fn kboot_middleware::allow_dev(ctx: const AppCtx&, req: kboot_http::Request&, resp: kboot_http::Response&, role: const u8[:]) -> bool {\n",
@@ -2258,6 +2355,80 @@ fn audit_is_skipped_dir(name: const u8[:]) -> bool {
     return is_ignored_dir(name) || name == "benchmarks" || name == "docs" || name == "specs" || name == ".github";
 }
 
+fn audit_is_lowercase_logical_decorator(dec_leaf: const u8[:]) -> bool {
+    return dec_leaf == "Command" || dec_leaf == "CommandHandler" || dec_leaf == "CommandHandlerSync" ||
+           dec_leaf == "Query" || dec_leaf == "QueryHandler" || dec_leaf == "QueryHandlerSync" ||
+           dec_leaf == "EventListener" || dec_leaf == "EventListenerSync" || dec_leaf == "DomainEventMeta" ||
+           dec_leaf == "WorkflowDef" || dec_leaf == "WorkflowDefSync" ||
+           dec_leaf == "HealthCheck" || dec_leaf == "HealthCheckSync" ||
+           dec_leaf == "Job" || dec_leaf == "JobSync" ||
+           dec_leaf == "BoundedContext" || dec_leaf == "Table" || dec_leaf == "Service";
+}
+
+// Check industry-standard naming conventions in K source:
+//   - Logical decorator IDs (`@Command`, `@Query`, `@EventListener`, `@WorkflowDef`, `@HealthCheck`, `@Job`, `@Table`, `@Service`, ...) must be lowercase (`dotted.snake_case` / `snake_case` / `kebab-case`, no `A-Z`)
+//   - Function leaf names must start with lowercase (`snake_case`)
+//   - Struct leaf names must start with uppercase (`PascalCase`)
+fn audit_check_naming(src: const u8[:], detail_out: u8[>..]&) -> bool {
+    detail_out.clear();
+    var pos: i64 = 0;
+    while pos < src.len {
+        let nl = find(src[pos..], "\n");
+        let end = if nl < 0 { src.len } else { pos + nl };
+        let line = trim(src[pos..end]);
+        pos = if nl < 0 { src.len } else { end + 1 };
+        if line.len == 0 || starts_with(line, "//") { continue; }
+
+        if line[0] == '@' {
+            let lp = find(line, "(");
+            if lp > 1 && lp + 2 < line.len && line[lp + 1] == '"' {
+                var name_part = line[1..lp];
+                let col = find(name_part, "::");
+                if col >= 0 { name_part = name_part[col + 2..]; }
+                if audit_is_lowercase_logical_decorator(name_part) {
+                    let rest = line[lp + 2..];
+                    let q2 = find(rest, "\"");
+                    if q2 > 0 {
+                        let arg = rest[..q2];
+                        for i in 0..arg.len {
+                            if arg[i] >= 'A' && arg[i] <= 'Z' {
+                                format(detail_out, "@", name_part, "(\"", arg, "\") must use lowercase dotted/snake naming");
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if starts_with(line, "fn ") || starts_with(line, "async fn ") {
+            let after = if starts_with(line, "async fn ") { line[9..] } else { line[3..] };
+            var end_id = after.len;
+            let p1 = find(after, "("); if p1 >= 0 && p1 < end_id { end_id = p1; }
+            let p2 = find(after, "<"); if p2 >= 0 && p2 < end_id { end_id = p2; }
+            var leaf = trim(after[..end_id]);
+            let col = find(leaf, "::");
+            if col >= 0 { leaf = leaf[col + 2..]; }
+            if leaf.len > 0 && leaf[0] >= 'A' && leaf[0] <= 'Z' {
+                format(detail_out, "fn ", leaf, " must use snake_case");
+                return false;
+            }
+        } else if starts_with(line, "struct ") || starts_with(line, "root struct ") {
+            let after = if starts_with(line, "root struct ") { line[12..] } else { line[7..] };
+            var end_id = after.len;
+            let p1 = find(after, "{"); if p1 >= 0 && p1 < end_id { end_id = p1; }
+            let p2 = find(after, "<"); if p2 >= 0 && p2 < end_id { end_id = p2; }
+            let p3 = find(after, " "); if p3 >= 0 && p3 < end_id { end_id = p3; }
+            var leaf = trim(after[..end_id]);
+            let col = find(leaf, "::");
+            if col >= 0 { leaf = leaf[col + 2..]; }
+            if leaf.len > 0 && leaf[0] >= 'a' && leaf[0] <= 'z' {
+                format(detail_out, "struct ", leaf, " must use PascalCase");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // Audit a KBoot / Kense OS repository against Pure-K, zero-vendor, lockfile, and 4-Layer DDD boundaries.
 fn run_audit(root_dir: const u8[:], as_json: bool, out: u8[>..]&) -> bool {
     let base = if root_dir.len > 0 { root_dir } else { "." };
@@ -2382,6 +2553,12 @@ fn run_audit(root_dir: const u8[:], as_json: bool, out: u8[>..]&) -> bool {
                             if find(src[..], "await yield_now();") >= 0 {
                                 var msg: u8[>..] = [];
                                 format(msg, "async hygiene violation: remove unnecessary await yield_now(); in ", full[..]);
+                                violations.push(kboot_ddd::clip(msg[..], 255));
+                            }
+                            var naming_err: u8[>..] = [];
+                            if !audit_check_naming(src[..], naming_err) {
+                                var msg: u8[>..] = [];
+                                format(msg, "naming violation (", naming_err[..], ") in ", full[..]);
                                 violations.push(kboot_ddd::clip(msg[..], 255));
                             }
                         }

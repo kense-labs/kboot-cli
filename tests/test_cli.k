@@ -12,18 +12,35 @@ fn main() {
     assert(find(agg, "events.record(") >= 0);
 
     var ctrl: u8[>..] = [];
-    kboot_cli::gen_controller_code("workspaces_ctrl", "/v1/workspaces", ctrl);
-    assert(find(ctrl, "@kboot_http::Get(\"/v1/workspaces\")") >= 0);
+    kboot_cli::gen_controller_code("Orders", "/v1/orders", ctrl);
+    assert(find(ctrl, "namespace orders;") >= 0);
+    assert(find(ctrl, "@kboot_ddd::Command(\"orders.create\")") >= 0);
+    assert(find(ctrl, "@kboot_ddd::Query(\"orders.list\")") >= 0);
+    assert(find(ctrl, "kboot_routes::list_orders") >= 0 && find(ctrl, "kboot_routes::create_orders") >= 0);
+    assert(find(ctrl, "@kboot_http::Get(\"/v1/orders\")") >= 0);
     assert(find(ctrl, "dispatch_command<") >= 0 && find(ctrl, "dispatch_query<") >= 0);
     assert(find(ctrl, "ctx.db") < 0);
     assert(find(ctrl, "resp.json(200") >= 0 && find(ctrl, "resp.json_struct(201") >= 0);
 
     var cmd_gen: u8[>..] = [];
-    kboot_cli::gen_command_code("CreateOrder", cmd_gen);
-    assert(find(cmd_gen, "@CommandHandler(\"CreateOrder\")") >= 0 && find(cmd_gen, "using var tx = kboot_orm::tx_guard_begin(ctx.db)") >= 0);
+    kboot_cli::gen_command_code("orders.create", cmd_gen);
+    assert(find(cmd_gen, "@Command(\"orders.create\")") >= 0 && find(cmd_gen, "@CommandHandler(\"orders.create\")") >= 0);
+    assert(find(cmd_gen, "struct OrdersCreateCmd") >= 0 && find(cmd_gen, "using var tx = kboot_orm::tx_guard_begin(ctx.db)") >= 0);
+    var cmd_gen2: u8[>..] = [];
+    kboot_cli::gen_command_code("CreateOrder", cmd_gen2);
+    assert(find(cmd_gen2, "@Command(\"create_order\")") >= 0 && find(cmd_gen2, "struct CreateOrderCmd") >= 0);
     var qry_gen: u8[>..] = [];
-    kboot_cli::gen_query_code("ListOrders", qry_gen);
-    assert(find(qry_gen, "@QueryHandler(\"ListOrders\")") >= 0);
+    kboot_cli::gen_query_code("orders.list", qry_gen);
+    assert(find(qry_gen, "@Query(\"orders.list\")") >= 0 && find(qry_gen, "@QueryHandler(\"orders.list\")") >= 0);
+    var lis_gen: u8[>..] = [];
+    kboot_cli::gen_listener_code("invoice.paid", "OnInvoicePaid", lis_gen);
+    assert(find(lis_gen, "@EventListener(\"invoice.paid\")") >= 0 && find(lis_gen, "kboot_listeners::on_invoice_paid") >= 0);
+
+    var nerr: u8[>..] = [];
+    assert(!kboot_cli::audit_check_naming("@Command(\"CreateOrder\")\nstruct CreateOrderCmd {}", nerr));
+    assert(kboot_cli::audit_check_naming("@Command(\"orders.create\")\nstruct CreateOrderCmd {}\nasync fn handle_order() {}", nerr));
+    assert(!kboot_cli::audit_check_naming("async fn HandleOrder() {}", nerr));
+    assert(!kboot_cli::audit_check_naming("struct bad_name {}", nerr));
 
     var wf_gen: u8[>..] = [];
     kboot_cli::gen_workflow_code("onboard_wf", wf_gen);
