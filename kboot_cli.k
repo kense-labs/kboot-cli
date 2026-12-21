@@ -49,9 +49,11 @@ fn render_help(out: u8[>..]&) {
           dev:install-kpm [--prefix DIR]     Build/install kpm supervisor (local sibling or release)
           new <app_name>                     Scaffold a new KBoot DDD project (with kboot.dev.kcl)
           make:aggregate <context> <Name>    Generate a DDD Aggregate Root + Domain Events
+          make:command <Name>                Generate a CQRS @Command + @CommandHandler (write side)
+          make:query <Name>                  Generate a CQRS @Query + @QueryHandler (read side)
           make:model <Name> <table>          Generate an ORM @Table model in kboot_models
-          make:controller <Name>             Generate a declarative HTTP Controller in kboot_routes
-          make:listener <event> <Name>       Generate a DDD @EventListener in kboot_listeners
+          make:controller <Name>             Generate a thin CQRS HTTP Controller in kboot_routes
+          make:listener <event> <Name>       Generate an async DDD @EventListener in kboot_listeners
           make:migration <version> <name>    Generate a versioned SQL migration module
           make:job <queue> <Name>            Generate a durable @Job worker module
           make:workflow <Name>               Generate a durable checkpointed @WorkflowDef module
@@ -113,33 +115,91 @@ fn gen_aggregate_code(context: const u8[:], name: const u8[:], out: u8[>..]&) {
         "}\n");
 }
 
+fn gen_command_code(name: const u8[:], out: u8[>..]&) {
+    if !cli_is_valid_ident(name) { return; }
+    format(out,
+        "// CQRS Write Side: ", name, "Command + @CommandHandler (Application Layer)\n",
+        "import std;\n",
+        "import kboot.prelude;\n",
+        "import kboot_ddd;\n",
+        "import kboot_orm;\n\n",
+        "@Command(\"", name, "\")\n",
+        "struct ", name, "Cmd {\n",
+        "    @Required\n",
+        "    title: u8[..127] = \"\",\n",
+        "}\n\n",
+        "struct ", name, "Result {\n",
+        "    id: u8[..63] = \"\",\n",
+        "    title: u8[..127] = \"\",\n",
+        "}\n\n",
+        "@CommandHandler(\"", name, "\")\n",
+        "async fn kboot_commands::execute<Ctx>(ctx: const Ctx&, cmd: ", name, "Cmd) -> ", name, "Result, DomainError {\n",
+        "    using var tx = kboot_orm::tx_guard_begin(ctx.db);\n",
+        "    if !tx.active { return ", name, "Result { .. }, kboot_ddd::err_infra(\"tx_begin\", \"failed starting tx\"); }\n",
+        "    let eid = kboot_ddd::entity_id_new(\"ent\");\n",
+        "    let cerr = kboot_orm::tx_guard_commit(tx);\n",
+        "    if !cerr.is_ok() { return ", name, "Result { .. }, cerr; }\n",
+        "    return ", name, "Result { id: eid.raw, title: cmd.title }, kboot_ddd::ok_err();\n",
+        "}\n");
+}
+
+fn gen_query_code(name: const u8[:], out: u8[>..]&) {
+    if !cli_is_valid_ident(name) { return; }
+    format(out,
+        "// CQRS Read Side: ", name, "Query + @QueryHandler (Application Layer)\n",
+        "import std;\n",
+        "import kboot.prelude;\n",
+        "import kboot_ddd;\n\n",
+        "@Query(\"", name, "\")\n",
+        "struct ", name, "Query {\n",
+        "    page: i64 = 1,\n",
+        "    per_page: i64 = 20,\n",
+        "}\n\n",
+        "@QueryHandler(\"", name, "\")\n",
+        "async fn kboot_queries::ask<Ctx>(ctx: const Ctx&, q: ", name, "Query) -> u8[>..], DomainError {\n",
+        "    let _ = ctx; let _ = q;\n",
+        "    var out: u8[>..] = [];\n",
+        "    out.append(\"{\\\"data\\\":[]}\");\n",
+        "    return out, kboot_ddd::ok_err();\n",
+        "}\n");
+}
+
 fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..]&) {
     if !cli_is_valid_ident(name) || !cli_is_safe_str_arg(route_prefix) || route_prefix[0] != '/' { return; }
     format(out,
-        "// Declarative HTTP Controller: ", name, " (auto-discovered via namespace kboot_routes)\n",
+        "// Thin CQRS HTTP Controller: ", name, " (Interface Layer — zero DB/ORM access!)\n",
         "namespace ", name, ";\n\n",
         "import std;\n",
+        "import kboot_ddd;\n",
         "import kboot_http;\n",
         "import kboot_validation;\n\n",
-        "struct Create", name, "Input {\n",
+        "@kboot_ddd::Command(\"Create", name, "\")\n",
+        "struct Create", name, "Cmd {\n",
         "    @kboot_validation::Required\n",
         "    title: u8[..127] = \"\",\n",
+        "}\n\n",
+        "@kboot_ddd::Query(\"List", name, "\")\n",
+        "struct List", name, "Query {\n",
+        "    page: i64 = 1,\n",
         "}\n\n",
         "@kboot_http::Get(\"", route_prefix, "\")\n",
         "@kboot_http::OpenApi(\"List ", name, "\", \"", name, "\")\n",
         "async fn kboot_routes::list_", name, "<Ctx>(ctx: const Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
-        "    let _ = ctx; let _ = req;\n",
-        "    let _ = resp.json(200, \"{\\\"data\\\":[]}\");\n",
+        "    let q = List", name, "Query { page: req.query_int(\"page\", 1) };\n",
+        "    let body, err = await kboot_ddd::dispatch_query<u8[>..]>(ctx, q);\n",
+        "    if !err.is_ok() { let _ = resp.error(err); return; }\n",
+        "    let _ = resp.json(200, body[..]);\n",
         "}\n\n",
         "@kboot_http::Post(\"", route_prefix, "\")\n",
         "@kboot_http::RequireRole(\"member\")\n",
         "@kboot_http::Throttle(60, 60000)\n",
         "@kboot_http::OpenApi(\"Create ", name, "\", \"", name, "\")\n",
         "async fn kboot_routes::create_", name, "<Ctx>(ctx: const Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
-        "    let _ = ctx;\n",
-        "    var input = Create", name, "Input { .. };\n",
-        "    if !kboot_http::bind_and_validate(req, resp, input) { return; }\n",
-        "    let _ = resp.json_struct(201, input);\n",
+        "    var cmd = Create", name, "Cmd { .. };\n",
+        "    if !kboot_http::bind_and_validate(req, resp, cmd) { return; }\n",
+        "    let res, err = await kboot_ddd::dispatch_command<Create", name, "Cmd>(ctx, cmd);\n",
+        "    if !err.is_ok() { let _ = resp.error(err); return; }\n",
+        "    let _ = resp.json_struct(201, res);\n",
         "}\n");
 }
 
@@ -166,7 +226,7 @@ fn gen_listener_code(event_name: const u8[:], name: const u8[:], out: u8[>..]&) 
         "import kboot.prelude;\n",
         "import kboot_ddd;\n\n",
         "@EventListener(\"", event_name, "\")\n",
-        "fn kboot_listeners::", name, "<Ctx>(ctx: Ctx&, rec: const kboot_ddd::DomainEventRecord&, payload_json: const u8[:]) {\n",
+        "async fn kboot_listeners::", name, "<Ctx>(ctx: const Ctx&, rec: kboot_ddd::DomainEventRecord, payload_json: const u8[:]) {\n",
         "    let _ = ctx; let _ = rec; let _ = payload_json;\n",
         "}\n");
 }
