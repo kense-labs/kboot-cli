@@ -129,7 +129,6 @@ fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..
         "@kboot_http::OpenApi(\"List ", name, "\", \"", name, "\")\n",
         "async fn kboot_routes::list_", name, "<Ctx>(ctx: const Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
         "    let _ = ctx; let _ = req;\n",
-        "    await yield_now();\n",
         "    let _ = resp.json(200, \"{\\\"data\\\":[]}\");\n",
         "}\n\n",
         "@kboot_http::Post(\"", route_prefix, "\")\n",
@@ -138,7 +137,6 @@ fn gen_controller_code(name: const u8[:], route_prefix: const u8[:], out: u8[>..
         "@kboot_http::OpenApi(\"Create ", name, "\", \"", name, "\")\n",
         "async fn kboot_routes::create_", name, "<Ctx>(ctx: const Ctx&, req: kboot_http::Request&, resp: kboot_http::Response&) {\n",
         "    let _ = ctx;\n",
-        "    await yield_now();\n",
         "    var input = Create", name, "Input { .. };\n",
         "    if !kboot_http::bind_and_validate(req, resp, input) { return; }\n",
         "    let _ = resp.json_struct(201, input);\n",
@@ -197,7 +195,6 @@ fn gen_job_code(queue: const u8[:], name: const u8[:], out: u8[>..]&) {
         "@kboot_queue::Job(\"", queue, "\", 3)\n",
         "async fn kboot_jobs::", name, "<Ctx>(db: kboot_orm::Db, ctx: const Ctx&, job_id: const u8[:], payload: const u8[:]) -> bool {\n",
         "    let _ = db; let _ = ctx; let _ = job_id;\n",
-        "    await yield_now();\n",
         "    return payload.len > 0;\n",
         "}\n");
 }
