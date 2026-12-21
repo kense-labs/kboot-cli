@@ -63,11 +63,12 @@ fn render_help(out: u8[>..]&) {
         """);
 }
 
-fn cli_is_valid_ident(s: const u8[:]) -> bool {
-    if s.len == 0 || s.len > 63 { return false; }
+checkfree fn cli_is_valid_ident(s: const u8[:]) -> bool {
+    guard s.len > 0 && s.len <= 63 else { return false; }
     let c0 = s[0];
-    if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') { return false; }
-    for c in s {
+    guard (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_' else { return false; }
+    for i in 0..s.len {
+        let c = s[i];
         if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
             return false;
         }
@@ -75,17 +76,19 @@ fn cli_is_valid_ident(s: const u8[:]) -> bool {
     return true;
 }
 
-fn cli_is_safe_str_arg(s: const u8[:]) -> bool {
-    if s.len == 0 || s.len > 127 { return false; }
-    for c in s {
+checkfree fn cli_is_safe_str_arg(s: const u8[:]) -> bool {
+    guard s.len > 0 && s.len <= 127 else { return false; }
+    for i in 0..s.len {
+        let c = s[i];
         if c < 32 || c == 127 || c == '"' || c == '\\' { return false; }
     }
     return true;
 }
 
-fn cli_is_valid_version_id(s: const u8[:]) -> bool {
-    if s.len == 0 || s.len > 32 { return false; }
-    for c in s {
+checkfree fn cli_is_valid_version_id(s: const u8[:]) -> bool {
+    guard s.len > 0 && s.len <= 32 else { return false; }
+    for i in 0..s.len {
+        let c = s[i];
         if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
             return false;
         }
@@ -2219,6 +2222,38 @@ fn audit_has_import(text: const u8[:], mod_name: const u8[:]) -> bool {
     return false;
 }
 
+// Static CQRS thin-controller check: flags any `kboot_routes::*` handler body directly touching `ctx.db` or `kboot_orm::`.
+fn audit_route_touches_db(src: const u8[:]) -> bool {
+    var pos: i64 = 0;
+    while pos < src.len {
+        let idx = find(src[pos..], "kboot_routes::");
+        if idx < 0 { break; }
+        let start = pos + idx;
+        let ob = find(src[start..], "{");
+        if ob < 0 { break; }
+        var depth: i64 = 0;
+        var i = start + ob;
+        while i < src.len {
+            let c = src[i];
+            if c == '{' { depth += 1; }
+            else if c == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    let body = src[start + ob..i + 1];
+                    if find(body, "ctx.db") >= 0 || find(body, "kboot_orm::") >= 0 {
+                        return true;
+                    }
+                    pos = i + 1;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if i >= src.len { break; }
+    }
+    return false;
+}
+
 fn audit_is_skipped_dir(name: const u8[:]) -> bool {
     return is_ignored_dir(name) || name == "benchmarks" || name == "docs" || name == "specs" || name == ".github";
 }
@@ -2311,7 +2346,9 @@ fn run_audit(root_dir: const u8[:], as_json: bool, out: u8[>..]&) -> bool {
                 k_files_scanned += 1;
                 let in_domain = find(full[..], "/domain/") >= 0;
                 let in_app = find(full[..], "/application/") >= 0;
-                if in_domain || in_app {
+                let in_iface = find(full[..], "/interfaces/") >= 0;
+                let is_test_or_pkg = find(full[..], "/tests/") >= 0 || find(full[..], "/packages/") >= 0;
+                if in_domain || in_app || in_iface || !is_test_or_pkg {
                     var src: u8[>..] = [];
                     if read_file(full[..], src) {
                         if in_domain {
@@ -2327,6 +2364,24 @@ fn run_audit(root_dir: const u8[:], as_json: bool, out: u8[>..]&) -> bool {
                             if audit_has_import(src[..], "kboot_http") {
                                 var msg: u8[>..] = [];
                                 format(msg, "DDD application/ layer imports forbidden kboot_http: ", full[..]);
+                                violations.push(kboot_ddd::clip(msg[..], 255));
+                            }
+                        } else if in_iface {
+                            if audit_has_import(src[..], "kboot_orm") {
+                                var msg: u8[>..] = [];
+                                format(msg, "CQRS interfaces/ layer imports forbidden kboot_orm (use dispatch_command/dispatch_query): ", full[..]);
+                                violations.push(kboot_ddd::clip(msg[..], 255));
+                            }
+                        }
+                        if !is_test_or_pkg {
+                            if audit_route_touches_db(src[..]) {
+                                var msg: u8[>..] = [];
+                                format(msg, "CQRS violation: kboot_routes::* directly accesses DB/ORM (dispatch @Command/@Query instead): ", full[..]);
+                                violations.push(kboot_ddd::clip(msg[..], 255));
+                            }
+                            if find(src[..], "await yield_now();") >= 0 {
+                                var msg: u8[>..] = [];
+                                format(msg, "async hygiene violation: remove unnecessary await yield_now(); in ", full[..]);
                                 violations.push(kboot_ddd::clip(msg[..], 255));
                             }
                         }

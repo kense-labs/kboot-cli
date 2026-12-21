@@ -196,6 +196,8 @@ fn main() {
     var aud_out: u8[>..] = [];
     assert(kboot_cli::run_audit(".", true, aud_out));
     assert(find(aud_out, "\"ok\":true") >= 0);
+    assert(kboot_cli::audit_route_touches_db("async fn kboot_routes::bad(ctx: const Ctx&) { let _ = kboot_orm::tx_guard_begin(ctx.db); }"));
+    assert(!kboot_cli::audit_route_touches_db("async fn kboot_routes::good(ctx: const Ctx&) { let _ = await kboot_ddd::dispatch_command<i64>(ctx, cmd); }"));
 
     // db:migrate & db:status CLI engine E2E
     let mdir = "/tmp/kboot_cli_mig_test_dir";

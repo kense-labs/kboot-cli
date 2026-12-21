@@ -1,12 +1,12 @@
 KLOCK	1
 project	kboot_cli	.	0.6.0	2c645758b94b80c45248cd9504c1dc929786aad56da4e4c1862425ce28744442
-git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	1e6b6262c1f3655a922091cac63b0de0d5532988	a362774269b9395a52e8be21e8f81c2a2c83f6a345a6e21cc7ee58e3797c0dc2	main
-git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	a8db7ea0728dd053792e408b3f59c4c78b93aca7	ea67855a400a8b8bd2a81386e177073e144cbf9833be355a960062661a428c45	main
-git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	8aaf916003a99559fe53a3f43a70bd861ed2fac0	10a8f6398f44e0415d8f11eca483900d502ba36f6a960fc4417130ab05de0c68	main
+git	kboot_ddd	https://github.com/kense-labs/kboot-ddd	0.5.0	91d4077cff5293b33bfd49caf80df3d801a1994b	ac1dfd6dc57a2ed4ce970876b0f5becc2a0ed5b3bbc62f3ea8e790e70ed83733	main
+git	kboot_config	https://github.com/kense-labs/kboot-config	0.5.0	30eda7fd1f0ed09db48cb666a0daba4f300ae91d	e9ae7c5463b8bd2a8d5c0220c315820c74307d9bf21fdf04873adee9f7cbc0ae	main
+git	kboot_orm	https://github.com/kense-labs/kboot-orm	0.5.0	e1ad24743f6feb7eb09fdfd5a162610634c8d020	4796de04022388ed2e2ffd7a0e15b1ad17fbcbaf51c28ccc773fc4a412c10052	main
 git	kcli	https://github.com/kense-labs/kcli	1.0.0	d6cab72b2f38af7b4a11cbb1b8cb967410cd448a	6d8274daedd2c704ef150d3edc21f5a4644271b2977234ba2f9d76846491c79b	main
 edge	0	1	run	main
 edge	0	2	run	main
 edge	0	3	run	main
 edge	0	4	run	main
 edge	3	1	run	main
-checksum	e3bc1b8f2998718318caea2a921a45731004e29c02e03da61de1d09c2937b31b
+checksum	2d9788936ab63d02be80606a2dce3a9710e72d43dd5f77623922b760351d1c75
