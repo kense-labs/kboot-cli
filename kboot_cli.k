@@ -1263,6 +1263,12 @@ fn build_services_parallel(k_bin: const u8[:], abs_proj: const u8[:], bin_dir: c
         argv_push(argv, k_bin);
         argv_push(argv, "build");
         argv_push(argv, specs[i].entry[..]);
+        // Avoid inlining during development to shorten native reload builds.
+        argv_push(argv, "-O0");
+        argv_push(argv, "--offline");
+        if file_exists(str(sdir[..], "/k.kcl")) {
+            argv_push(argv, "--locked");
+        }
         argv_push(argv, "-o");
         argv_push(argv, target[..]);
         argv_finish(argv);
@@ -1912,21 +1918,8 @@ fn find_proxy_service_idx(specs: const DevServiceSpec[>..<]&, target_name: const
 fn apply_kpm_topology(k_bin: const u8[:], kpm_bin: const u8[:], abs_proj: const u8[:],
                       bin_dir: const u8[:], kpm_root: const u8[:],
                       specs: const DevServiceSpec[>..<]&, t_start: i64) -> bool {
-    var need_k = false;
-    for i in specs.len {
-        if specs[i].entry.len > 0 { need_k = true; break; }
-    }
-
-    // Lock project deps once before parallel builds
-    if need_k && file_exists(str(abs_proj, "/k.kcl")) {
-        var lock_argv: u8[>..] = [];
-        argv_push(lock_argv, k_bin);
-        argv_push(lock_argv, "lock");
-        argv_finish(lock_argv);
-        var lock_out: u8[>..] = [];
-        let _ = run_cmd_capture(lock_argv[..], abs_proj, lock_out);
-    }
-
+    // Builds validate each managed service's lock. Never rewrite a manifest
+    // or silently select a new dependency while applying a live topology.
     var banner: u8[>..] = [];
     format(banner, "[kboot dev] Building ", specs.len, " service(s) in parallel for kpm supervision...\n");
     write_stdout(banner[..]);
