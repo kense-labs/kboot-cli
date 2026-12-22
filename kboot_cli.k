@@ -1263,8 +1263,8 @@ fn build_services_parallel(k_bin: const u8[:], abs_proj: const u8[:], bin_dir: c
         argv_push(argv, k_bin);
         argv_push(argv, "build");
         argv_push(argv, specs[i].entry[..]);
-        // Avoid inlining during development to shorten native reload builds.
-        argv_push(argv, "-O0");
+        // Enable runtime checks and fast native compiles for development reloads.
+        argv_push(argv, "--debug");
         argv_push(argv, "--offline");
         if file_exists(str(sdir[..], "/k.kcl")) {
             argv_push(argv, "--locked");
